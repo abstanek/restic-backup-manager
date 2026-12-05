@@ -10,6 +10,7 @@ use chrono::{Duration, Utc};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 pub const SESSION_COOKIE_NAME: &str = "rbm_session";
@@ -26,6 +27,27 @@ pub async fn hash_password(password: &str) -> AppResult<String> {
 pub async fn verify_password(password: &str, hash: &str) -> AppResult<bool> {
     let (password, hash) = (password.to_owned(), hash.to_owned());
     run_blocking(move || verify_password_sync(&password, &hash)).await
+}
+
+/// Returns whether `password` matches `hash`.
+///
+/// If `hash` is `None`, verifies against a dummy hash and returns `false`. A login for an
+/// unknown user then takes as long as a login with a wrong password.
+pub async fn verify_password_or_dummy(password: &str, hash: Option<&str>) -> AppResult<bool> {
+    static DUMMY_HASH: OnceLock<String> = OnceLock::new();
+
+    let (password, hash) = (password.to_owned(), hash.map(str::to_owned));
+    run_blocking(move || match hash {
+        Some(hash) => verify_password_sync(&password, &hash),
+        None => {
+            let dummy = DUMMY_HASH.get_or_init(|| {
+                hash_password_sync(&generate_random_password(24)).unwrap_or_default()
+            });
+            verify_password_sync(&password, dummy);
+            false
+        }
+    })
+    .await
 }
 
 async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {

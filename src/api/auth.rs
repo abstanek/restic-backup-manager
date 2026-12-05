@@ -7,7 +7,7 @@ use crate::{
         SESSION_COOKIE_NAME, create_session, delete_session_by_token, delete_user_sessions,
         hash_password,
         throttle::Limit,
-        verify_password,
+        verify_password, verify_password_or_dummy,
         webauthn::{
             self, FinishAuthenticationRequest, FinishRegistrationRequest,
             StartAuthenticationResponse, StartRegistrationResponse,
@@ -90,10 +90,8 @@ pub async fn login_password(
         .fetch_optional(&state.pool)
         .await?;
 
-    let verified = match &user {
-        Some(user) => verify_password(&req.password, &user.password_hash).await?,
-        None => false,
-    };
+    let hash = user.as_ref().map(|u| u.password_hash.as_str());
+    let verified = verify_password_or_dummy(&req.password, hash).await?;
     let Some(user) = user.filter(|_| verified) else {
         for (key, limit) in limits {
             if let Some(key) = key {

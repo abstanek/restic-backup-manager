@@ -348,7 +348,7 @@ async function renderDashboard(container, actionsEl) {
         <td>${formatDate(j.next_run_at)}</td>
         <td>${j.is_running ? statusBadge("running") : (j.last_status ? statusBadge(j.last_status) : `<span class="muted">Never</span>`)}</td>
         <td>
-          <button class="btn btn-secondary btn-xs" onclick="triggerJobRun('${esc(j.id)}')" ${j.is_running ? "disabled" : ""}>Run Now</button>
+          <button class="btn btn-secondary btn-xs" data-action="triggerJobRun" data-id="${esc(j.id)}" ${j.is_running ? "disabled" : ""}>Run Now</button>
         </td>
       </tr>`
     )
@@ -364,8 +364,8 @@ async function renderDashboard(container, actionsEl) {
         <td>${r.data_added != null ? formatBytes(r.data_added) : "—"}</td>
         <td>${formatDuration(r.total_duration)}</td>
         <td>
-          <button class="btn btn-ghost btn-xs" onclick="openRunDetail('${esc(r.id)}')">Logs</button>
-          ${r.status === "running" ? `<button class="btn btn-danger btn-xs" onclick="cancelRun('${esc(r.id)}')">Cancel</button>` : ""}
+          <button class="btn btn-ghost btn-xs" data-action="openRunDetail" data-id="${esc(r.id)}">Logs</button>
+          ${r.status === "running" ? `<button class="btn btn-danger btn-xs" data-action="cancelRun" data-id="${esc(r.id)}">Cancel</button>` : ""}
         </td>
       </tr>`
     )
@@ -399,7 +399,7 @@ async function renderDashboard(container, actionsEl) {
     <div class="card">
       <div class="card-header">
         <h3>Upcoming Scheduled Backups</h3>
-        <button class="btn btn-primary btn-sm" onclick="navigate('jobs')">Manage Jobs</button>
+        <button class="btn btn-primary btn-sm" data-action="navigate" data-view="jobs">Manage Jobs</button>
       </div>
       ${upcomingRows
         ? `<div class="table-wrap"><table>
@@ -412,7 +412,7 @@ async function renderDashboard(container, actionsEl) {
     <div class="card">
       <div class="card-header">
         <h3>Recent Activity</h3>
-        <button class="btn btn-ghost btn-sm" onclick="navigate('runs')">View All Runs</button>
+        <button class="btn btn-ghost btn-sm" data-action="navigate" data-view="runs">View All Runs</button>
       </div>
       ${recentRunRows
         ? `<div class="table-wrap"><table>
@@ -439,7 +439,7 @@ async function renderRepositories(container, actionsEl) {
       <div class="card empty-state">
         <h3>No repositories configured</h3>
         <p>Add a local path, S3 bucket, Backblaze B2, SFTP, or REST server repository to begin backing up.</p>
-        <button class="btn btn-primary" onclick="openRepoModal(null)">+ Add Repository</button>
+        <button class="btn btn-primary" data-action="openRepoModal">+ Add Repository</button>
       </div>`;
     return;
   }
@@ -454,15 +454,15 @@ async function renderRepositories(container, actionsEl) {
             <div class="mono muted" style="margin-top:3px">${esc(r.uri)}</div>
           </div>
           <div class="row">
-            <button class="btn btn-primary btn-xs" onclick="browseRepoSnapshots('${esc(r.id)}')">Snapshots</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'test', 'Testing connection…')">Test</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'stats', 'Fetching stats…')">Stats</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'init', 'Initializing repository…')">Init</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'check', 'Checking repository…')">Check</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'prune', 'Pruning repository…')">Prune</button>
-            <button class="btn btn-secondary btn-xs" onclick="repoAction('${esc(r.id)}', 'unlock', 'Unlocking…')">Unlock</button>
-            <button class="btn btn-ghost btn-xs" onclick="editRepo('${esc(r.id)}')">Edit</button>
-            <button class="btn btn-danger btn-xs" onclick="deleteRepo('${esc(r.id)}', '${esc(r.name)}')">Delete</button>
+            <button class="btn btn-primary btn-xs" data-action="browseRepoSnapshots" data-id="${esc(r.id)}">Snapshots</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="test" data-progress="Testing connection…">Test</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="stats" data-progress="Fetching stats…">Stats</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="init" data-progress="Initializing repository…">Init</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="check" data-progress="Checking repository…">Check</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="prune" data-progress="Pruning repository…">Prune</button>
+            <button class="btn btn-secondary btn-xs" data-action="repoAction" data-id="${esc(r.id)}" data-op="unlock" data-progress="Unlocking…">Unlock</button>
+            <button class="btn btn-ghost btn-xs" data-action="editRepo" data-id="${esc(r.id)}">Edit</button>
+            <button class="btn btn-danger btn-xs" data-action="deleteRepo" data-id="${esc(r.id)}" data-name="${esc(r.name)}">Delete</button>
           </div>
         </div>
         <div class="row xs muted">
@@ -578,7 +578,7 @@ function openRepoModal(repo) {
   `;
 
   const footer = `
-    <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    <button type="button" class="btn btn-ghost" data-action="closeModal">Cancel</button>
     <button type="button" class="btn btn-primary" id="save-repo-btn">${isEdit ? "Save Changes" : "Create Repository"}</button>
   `;
 
@@ -664,12 +664,12 @@ function openRepoModal(repo) {
   };
 }
 
-window.editRepo = (id) => {
+const editRepo = (id) => {
   const repo = state.repos.find((r) => r.id === id);
   if (repo) openRepoModal(repo);
 };
 
-window.deleteRepo = async (id, name) => {
+const deleteRepo = async (id, name) => {
   if (!confirm(`Delete repository "${name}" from manager? (This does NOT erase backup files on disk/cloud, but removes associated job configs.)`)) return;
   try {
     await api(`/repositories/${id}`, { method: "DELETE" });
@@ -680,7 +680,7 @@ window.deleteRepo = async (id, name) => {
   }
 };
 
-window.repoAction = async (id, action, progressMsg) => {
+const repoAction = async (id, action, progressMsg) => {
   toast(progressMsg, "info");
   try {
     let res;
@@ -692,7 +692,7 @@ window.repoAction = async (id, action, progressMsg) => {
           <div class="stat-card"><div class="stat-label">Total Size</div><div class="stat-value">${formatBytes(res.total_size)}</div></div>
           <div class="stat-card"><div class="stat-label">Total Files</div><div class="stat-value">${Number(res.total_file_count || 0).toLocaleString()}</div></div>
         </div>`,
-        `<button class="btn btn-primary" onclick="closeModal()">Close</button>`
+        `<button class="btn btn-primary" data-action="closeModal">Close</button>`
       );
       return;
     }
@@ -706,7 +706,7 @@ window.repoAction = async (id, action, progressMsg) => {
     openModal(
       `Repository ${action.toUpperCase()} Result`,
       `<pre class="log-box">${esc(text)}</pre>`,
-      `<button class="btn btn-primary" onclick="closeModal()">Close</button>`
+      `<button class="btn btn-primary" data-action="closeModal">Close</button>`
     );
     toast(`Repository ${action} completed`, res.ok === false ? "error" : "success");
   } catch (err) {
@@ -714,7 +714,7 @@ window.repoAction = async (id, action, progressMsg) => {
   }
 };
 
-window.browseRepoSnapshots = (repoId) => {
+const browseRepoSnapshots = (repoId) => {
   state.selectedRepoId = repoId;
   state.selectedSnapshot = null;
   state.snapshotPath = "/";
@@ -737,7 +737,7 @@ async function renderJobs(container, actionsEl) {
       <div class="card empty-state">
         <h3>Add a Repository first</h3>
         <p>You need at least one restic repository before creating scheduled backup jobs.</p>
-        <button class="btn btn-primary" onclick="navigate('repositories')">Go to Repositories</button>
+        <button class="btn btn-primary" data-action="navigate" data-view="repositories">Go to Repositories</button>
       </div>`;
     return;
   }
@@ -747,7 +747,7 @@ async function renderJobs(container, actionsEl) {
       <div class="card empty-state">
         <h3>No backup jobs configured</h3>
         <p>Create a scheduled backup job pointing to the paths mapped into this container.</p>
-        <button class="btn btn-primary" onclick="openJobModal(null)">+ New Backup Job</button>
+        <button class="btn btn-primary" data-action="openJobModal">+ New Backup Job</button>
       </div>`;
     return;
   }
@@ -772,10 +772,10 @@ async function renderJobs(container, actionsEl) {
         </td>
         <td>
           <div class="row">
-            <button class="btn btn-primary btn-xs" onclick="triggerJobRun('${esc(j.id)}')" ${j.is_running ? "disabled" : ""}>Run Now</button>
-            <button class="btn btn-secondary btn-xs" onclick="toggleJob('${esc(j.id)}')">${j.enabled ? "Pause" : "Enable"}</button>
-            <button class="btn btn-ghost btn-xs" onclick="editJob('${esc(j.id)}')">Edit</button>
-            <button class="btn btn-danger btn-xs" onclick="deleteJob('${esc(j.id)}', '${esc(j.name)}')">Delete</button>
+            <button class="btn btn-primary btn-xs" data-action="triggerJobRun" data-id="${esc(j.id)}" ${j.is_running ? "disabled" : ""}>Run Now</button>
+            <button class="btn btn-secondary btn-xs" data-action="toggleJob" data-id="${esc(j.id)}">${j.enabled ? "Pause" : "Enable"}</button>
+            <button class="btn btn-ghost btn-xs" data-action="editJob" data-id="${esc(j.id)}">Edit</button>
+            <button class="btn btn-danger btn-xs" data-action="deleteJob" data-id="${esc(j.id)}" data-name="${esc(j.name)}">Delete</button>
           </div>
         </td>
       </tr>`
@@ -962,7 +962,7 @@ function openJobModal(job) {
   `;
 
   const footer = `
-    <button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    <button type="button" class="btn btn-ghost" data-action="closeModal">Cancel</button>
     <button type="button" class="btn btn-primary" id="save-job-btn">${isEdit ? "Save Job" : "Create Job"}</button>
   `;
 
@@ -1139,7 +1139,7 @@ async function openContainerPathPicker(onPick) {
     openSubModal(
       "Browse Mapped Container Paths",
       body,
-      `<button type="button" class="btn btn-ghost" onclick="closeSubModal()">Close</button>`
+      `<button type="button" class="btn btn-ghost" data-action="closeSubModal">Close</button>`
     );
 
     const upBtn = document.getElementById("picker-up-btn");
@@ -1171,12 +1171,12 @@ async function openContainerPathPicker(onPick) {
   }
 }
 
-window.editJob = (id) => {
+const editJob = (id) => {
   const job = state.jobs.find((j) => j.id === id);
   if (job) openJobModal(job);
 };
 
-window.toggleJob = async (id) => {
+const toggleJob = async (id) => {
   try {
     await api(`/jobs/${id}/toggle`, { method: "POST" });
     toast("Job schedule updated", "success");
@@ -1186,7 +1186,7 @@ window.toggleJob = async (id) => {
   }
 };
 
-window.deleteJob = async (id, name) => {
+const deleteJob = async (id, name) => {
   if (!confirm(`Delete backup job "${name}"?`)) return;
   try {
     await api(`/jobs/${id}`, { method: "DELETE" });
@@ -1197,7 +1197,7 @@ window.deleteJob = async (id, name) => {
   }
 };
 
-window.triggerJobRun = async (id) => {
+const triggerJobRun = async (id) => {
   try {
     const run = await api(`/jobs/${id}/run`, { method: "POST" });
     toast(`Backup started (run ${run.id.slice(0, 8)})`, "success");
@@ -1300,9 +1300,9 @@ async function loadSnapshotsList() {
           <td>${(s.tags || []).map((t) => `<span class="tag-chip">${esc(t)}</span>`).join("") || "—"}</td>
           <td>
             <div class="row">
-              <button class="btn btn-primary btn-xs" onclick="openSnapshotBrowser('${esc(s.id)}')">Browse Files</button>
-              <button class="btn btn-secondary btn-xs" onclick="openRestoreModal('${esc(s.id)}', [])">Restore</button>
-              <button class="btn btn-danger btn-xs" onclick="forgetSnapshot('${esc(s.id)}')">Forget</button>
+              <button class="btn btn-primary btn-xs" data-action="openSnapshotBrowser" data-id="${esc(s.id)}">Browse Files</button>
+              <button class="btn btn-secondary btn-xs" data-action="openRestoreModal" data-id="${esc(s.id)}">Restore</button>
+              <button class="btn btn-danger btn-xs" data-action="forgetSnapshot" data-id="${esc(s.id)}">Forget</button>
             </div>
           </td>
         </tr>`
@@ -1326,7 +1326,7 @@ async function loadSnapshotsList() {
   }
 }
 
-window.openSnapshotBrowser = (snapId) => {
+const openSnapshotBrowser = (snapId) => {
   state.selectedSnapshot = snapId;
   state.snapshotPath = "/";
   renderSnapshotExplorer(snapId, "/");
@@ -1345,11 +1345,11 @@ async function renderSnapshotExplorer(snapId, dirPath) {
 
     const parts = state.snapshotPath.split("/").filter(Boolean);
     let accum = "";
-    const crumbs = [`<button class="crumb-btn" onclick="openSnapshotDir('/')">/</button>`];
+    const crumbs = [`<button class="crumb-btn" data-action="openSnapshotDir" data-path="/">/</button>`];
     parts.forEach((part) => {
       accum += `/${part}`;
       const p = accum;
-      crumbs.push(`<span class="muted">/</span><button class="crumb-btn" onclick="openSnapshotDir('${esc(p)}')">${esc(part)}</button>`);
+      crumbs.push(`<span class="muted">/</span><button class="crumb-btn" data-action="openSnapshotDir" data-path="${esc(p)}">${esc(part)}</button>`);
     });
 
     const renderEntryRows = (filterText = "") => {
@@ -1363,7 +1363,7 @@ async function renderSnapshotExplorer(snapId, dirPath) {
           const isDir = e.node_type === "dir" || e.type === "dir";
           const icon = isDir ? "📁" : (e.type === "symlink" ? "🔗" : "📄");
           const nameCell = isDir
-            ? `<button class="fs-entry-btn" onclick="openSnapshotDir('${esc(e.path)}')">${icon} <strong>${esc(e.name)}</strong></button>`
+            ? `<button class="fs-entry-btn" data-action="openSnapshotDir" data-path="${esc(e.path)}">${icon} <strong>${esc(e.name)}</strong></button>`
             : `<span>${icon} ${esc(e.name)}${e.linktarget ? ` <span class="muted xs">→ ${esc(e.linktarget)}</span>` : ""}</span>`;
           const dumpUrl = `/api/repositories/${encodeURIComponent(state.selectedRepoId)}/snapshots/${encodeURIComponent(snapId)}/dump?path=${encodeURIComponent(e.path)}`;
           return `
@@ -1375,7 +1375,7 @@ async function renderSnapshotExplorer(snapId, dirPath) {
               <td>
                 <div class="row">
                   ${!isDir ? `<a class="btn btn-secondary btn-xs" href="${dumpUrl}" download>Download</a>` : ""}
-                  <button class="btn btn-ghost btn-xs" onclick="openRestoreModal('${esc(snapId)}', ['${esc(e.path)}'])">Restore</button>
+                  <button class="btn btn-ghost btn-xs" data-action="openRestoreModal" data-id="${esc(snapId)}" data-path="${esc(e.path)}">Restore</button>
                 </div>
               </td>
             </tr>`;
@@ -1392,7 +1392,7 @@ async function renderSnapshotExplorer(snapId, dirPath) {
           </div>
           <div class="row">
             <input type="text" id="snap-file-search" placeholder="Filter entries…" style="width:200px" />
-            <button class="btn btn-primary btn-sm" onclick="openRestoreModal('${esc(snapId)}', ['${esc(state.snapshotPath)}'])">Restore Current Folder</button>
+            <button class="btn btn-primary btn-sm" data-action="openRestoreModal" data-id="${esc(snapId)}" data-path="${esc(state.snapshotPath)}">Restore Current Folder</button>
           </div>
         </div>
 
@@ -1418,11 +1418,11 @@ async function renderSnapshotExplorer(snapId, dirPath) {
   }
 }
 
-window.openSnapshotDir = (dirPath) => {
+const openSnapshotDir = (dirPath) => {
   renderSnapshotExplorer(state.selectedSnapshot, dirPath);
 };
 
-window.openRestoreModal = (snapId, includes) => {
+const openRestoreModal = (snapId, includes) => {
   const incList = (includes || []).filter((p) => p && p !== "/");
   const body = `
     <div class="stack">
@@ -1436,7 +1436,7 @@ window.openRestoreModal = (snapId, includes) => {
       </label>
     </div>`;
   const footer = `
-    <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    <button class="btn btn-ghost" data-action="closeModal">Cancel</button>
     <button class="btn btn-primary" id="confirm-restore-btn">Start Restore</button>`;
   openModal("Restore Snapshot", body, footer);
 
@@ -1455,7 +1455,7 @@ window.openRestoreModal = (snapId, includes) => {
       openModal(
         "Restore Complete",
         `<pre class="log-box">${esc(res.output || "Restore succeeded.")}</pre>`,
-        `<button class="btn btn-primary" onclick="closeModal()">Close</button>`
+        `<button class="btn btn-primary" data-action="closeModal">Close</button>`
       );
       toast(res.ok ? "Restore succeeded" : "Restore failed", res.ok ? "success" : "error");
     } catch (err) {
@@ -1464,7 +1464,7 @@ window.openRestoreModal = (snapId, includes) => {
   };
 };
 
-window.forgetSnapshot = async (snapId) => {
+const forgetSnapshot = async (snapId) => {
   if (!confirm(`Forget snapshot ${snapId.slice(0, 8)}?`)) return;
   const prune = confirm("Also run --prune immediately to reclaim disk space? (Cancel to only forget)");
   try {
@@ -1509,8 +1509,8 @@ async function renderRuns(container, actionsEl) {
         <td class="xs">${formatDuration(r.total_duration)}</td>
         <td>
           <div class="row">
-            <button class="btn btn-secondary btn-xs" onclick="openRunDetail('${esc(r.id)}')">View Logs</button>
-            ${r.status === "running" ? `<button class="btn btn-danger btn-xs" onclick="cancelRun('${esc(r.id)}')">Cancel</button>` : ""}
+            <button class="btn btn-secondary btn-xs" data-action="openRunDetail" data-id="${esc(r.id)}">View Logs</button>
+            ${r.status === "running" ? `<button class="btn btn-danger btn-xs" data-action="cancelRun" data-id="${esc(r.id)}">Cancel</button>` : ""}
           </div>
         </td>
       </tr>`
@@ -1528,7 +1528,7 @@ async function renderRuns(container, actionsEl) {
     </div>`;
 }
 
-window.openRunDetail = async (id) => {
+const openRunDetail = async (id) => {
   try {
     const r = await api(`/runs/${id}`);
     const body = `
@@ -1552,14 +1552,14 @@ window.openRunDetail = async (id) => {
     openModal(
       `Run Details (${r.id.slice(0, 8)})`,
       body,
-      `<button class="btn btn-primary" onclick="closeModal()">Close</button>`
+      `<button class="btn btn-primary" data-action="closeModal">Close</button>`
     );
   } catch (err) {
     toast(err.message, "error");
   }
 };
 
-window.cancelRun = async (id) => {
+const cancelRun = async (id) => {
   try {
     await api(`/runs/${id}/cancel`, { method: "POST" });
     toast("Cancellation signal sent", "info");
@@ -1586,7 +1586,7 @@ async function renderSettings(container) {
         <td class="xs">${formatDate(pk.created_at)}</td>
         <td class="xs">${formatDate(pk.last_used_at)}</td>
         <td style="text-align:right">
-          <button class="btn btn-danger btn-xs" onclick="deletePasskey('${esc(pk.id)}')">Remove</button>
+          <button class="btn btn-danger btn-xs" data-action="deletePasskey" data-id="${esc(pk.id)}">Remove</button>
         </td>
       </tr>`
     )
@@ -1603,8 +1603,8 @@ async function renderSettings(container) {
           <td class="xs">${formatDate(u.created_at)}</td>
           <td style="text-align:right">
             <div class="row" style="justify-content:flex-end">
-              <button class="btn btn-secondary btn-xs" onclick="adminResetPassword('${esc(u.id)}', '${esc(u.username)}')">Reset Password</button>
-              ${u.id !== state.user.id ? `<button class="btn btn-danger btn-xs" onclick="adminDeleteUser('${esc(u.id)}', '${esc(u.username)}')">Delete</button>` : ""}
+              <button class="btn btn-secondary btn-xs" data-action="adminResetPassword" data-id="${esc(u.id)}" data-name="${esc(u.username)}">Reset Password</button>
+              ${u.id !== state.user.id ? `<button class="btn btn-danger btn-xs" data-action="adminDeleteUser" data-id="${esc(u.id)}" data-name="${esc(u.username)}">Delete</button>` : ""}
             </div>
           </td>
         </tr>`
@@ -1740,7 +1740,7 @@ async function registerPasskey() {
   }
 }
 
-window.deletePasskey = async (id) => {
+const deletePasskey = async (id) => {
   if (!confirm("Remove this passkey from your account?")) return;
   try {
     await api(`/auth/passkeys/${id}`, { method: "DELETE" });
@@ -1759,7 +1759,7 @@ function openCreateUserModal() {
       <label class="checkbox-label"><input type="checkbox" id="new-user-admin" /><span>Administrator privileges</span></label>
     </div>`;
   const footer = `
-    <button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    <button class="btn btn-ghost" data-action="closeModal">Cancel</button>
     <button class="btn btn-primary" id="save-new-user-btn">Create User</button>`;
   openModal("Create User", body, footer);
 
@@ -1782,7 +1782,7 @@ function openCreateUserModal() {
   };
 }
 
-window.adminResetPassword = async (id, username) => {
+const adminResetPassword = async (id, username) => {
   const pw = prompt(`Enter new password for "${username}" (min 8 characters):`);
   if (!pw) return;
   try {
@@ -1793,7 +1793,7 @@ window.adminResetPassword = async (id, username) => {
   }
 };
 
-window.adminDeleteUser = async (id, username) => {
+const adminDeleteUser = async (id, username) => {
   if (!confirm(`Delete user "${username}"?`)) return;
   try {
     await api(`/users/${id}`, { method: "DELETE" });
@@ -1804,12 +1804,39 @@ window.adminDeleteUser = async (id, username) => {
   }
 };
 
-// Expose navigate & modal closers globally for inline handlers
-window.navigate = navigate;
-window.closeModal = closeModal;
-window.closeSubModal = closeSubModal;
-window.openRepoModal = openRepoModal;
-window.openJobModal = openJobModal;
+// Click handlers for elements rendered with a data-action attribute. Each handler reads its
+// arguments from the element's data-* attributes, so server-supplied values such as file
+// names never pass through a JavaScript parser.
+const actions = {
+  navigate: (d) => navigate(d.view),
+  closeModal: () => closeModal(),
+  closeSubModal: () => closeSubModal(),
+  openRepoModal: () => openRepoModal(null),
+  openJobModal: () => openJobModal(null),
+  editRepo: (d) => editRepo(d.id),
+  deleteRepo: (d) => deleteRepo(d.id, d.name),
+  repoAction: (d) => repoAction(d.id, d.op, d.progress),
+  browseRepoSnapshots: (d) => browseRepoSnapshots(d.id),
+  editJob: (d) => editJob(d.id),
+  toggleJob: (d) => toggleJob(d.id),
+  deleteJob: (d) => deleteJob(d.id, d.name),
+  triggerJobRun: (d) => triggerJobRun(d.id),
+  openSnapshotBrowser: (d) => openSnapshotBrowser(d.id),
+  openSnapshotDir: (d) => openSnapshotDir(d.path),
+  openRestoreModal: (d) => openRestoreModal(d.id, d.path === undefined ? [] : [d.path]),
+  forgetSnapshot: (d) => forgetSnapshot(d.id),
+  openRunDetail: (d) => openRunDetail(d.id),
+  cancelRun: (d) => cancelRun(d.id),
+  deletePasskey: (d) => deletePasskey(d.id),
+  adminResetPassword: (d) => adminResetPassword(d.id, d.name),
+  adminDeleteUser: (d) => adminDeleteUser(d.id, d.name),
+};
+
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el || !Object.hasOwn(actions, el.dataset.action)) return;
+  actions[el.dataset.action](el.dataset);
+});
 
 // --- Boot ---
 document.addEventListener("DOMContentLoaded", async () => {

@@ -415,13 +415,15 @@ async fn browse_fs(
                 entries,
             }));
         }
-        let default_root = state
-            .config
-            .backup_roots
-            .first()
-            .cloned()
-            .unwrap_or_else(|| PathBuf::from("/"));
-        return list_directory(&default_root, &state.config, roots);
+        let Some(default_root) = state.config.backup_roots.first() else {
+            return Ok(Json(BrowseFsResponse {
+                current_path: None,
+                parent_path: None,
+                roots,
+                entries: Vec::new(),
+            }));
+        };
+        return list_directory(default_root, &state.config, roots);
     };
 
     let target = PathBuf::from(req_path_str);

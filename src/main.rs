@@ -24,6 +24,12 @@ async fn main() -> anyhow::Result<()> {
             "Passkeys are disabled. Set WEBAUTHN_RP_ID and WEBAUTHN_RP_ORIGIN to enable them"
         );
     }
+    if config.backup_roots.is_empty() && !config.allow_unrestricted_paths {
+        tracing::warn!(
+            "BACKUP_ROOTS is unset and /sources does not exist. The path browser is empty \
+             until you set BACKUP_ROOTS"
+        );
+    }
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("failed to create DATA_DIR {}", config.data_dir.display()))?;
     std::fs::create_dir_all(&config.restic_cache_dir).with_context(|| {

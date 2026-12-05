@@ -50,7 +50,7 @@ impl AppConfig {
                 if sources.exists() {
                     vec![sources]
                 } else {
-                    vec![PathBuf::from("/")]
+                    Vec::new()
                 }
             });
 

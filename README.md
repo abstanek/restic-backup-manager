@@ -60,7 +60,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 | `DATABASE_URL` | `sqlite://<DATA_DIR>/manager.db?mode=rwc` | SQLite connection string |
 | `RESTIC_BIN` | `restic` | Path to `restic` executable |
 | `RESTIC_CACHE_DIR` | `<DATA_DIR>/restic-cache` | Restic cache directory |
-| `BACKUP_ROOTS` | `/sources` (if present, else `/`) | Colon-separated root paths accessible in the UI path picker |
+| `BACKUP_ROOTS` | `/sources` if it exists, else none | Colon-separated root paths that the UI path picker can browse. If there are none, the path picker is empty. |
 | `ALLOW_UNRESTRICTED_PATHS` | `false` | Allow browsing outside `BACKUP_ROOTS` |
 | `ADMIN_USERNAME` | `admin` | Initial admin username created on first start |
 | `ADMIN_PASSWORD` | *(random)* | Optional fixed initial admin password of at least 12 characters. If unset, the server generates a random password and logs it. |

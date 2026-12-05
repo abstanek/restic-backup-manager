@@ -14,7 +14,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Query, State},
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header, request::Parts},
+    http::{HeaderValue, StatusCode, Uri, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -96,41 +96,16 @@ pub fn build_clear_session_cookie(config: &AppConfig) -> Cookie<'static> {
         .build()
 }
 
-/// Resolve WebAuthn `(rp_id, origin)` from explicit config or request headers.
-pub fn resolve_webauthn_rp_and_origin(
-    config: &AppConfig,
-    headers: &HeaderMap,
-) -> AppResult<(String, String)> {
-    let origin = if let Some(o) = &config.webauthn_rp_origin {
-        o.clone()
-    } else if let Some(origin_hdr) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-        origin_hdr.trim().to_string()
-    } else {
-        let proto = headers
-            .get("x-forwarded-proto")
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.split(',').next().unwrap_or("http").trim())
-            .unwrap_or("http");
-        let host = headers
-            .get("x-forwarded-host")
-            .or_else(|| headers.get(header::HOST))
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| AppError::BadRequest("cannot determine WebAuthn origin from request".to_string()))?;
-        format!("{proto}://{host}")
-    };
-
-    let parsed = url::Url::parse(&origin)
-        .map_err(|_| AppError::BadRequest(format!("invalid WebAuthn origin: {origin}")))?;
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| AppError::BadRequest("WebAuthn origin has no host".to_string()))?;
-
-    let rp_id = config
-        .webauthn_rp_id
-        .clone()
-        .unwrap_or_else(|| host.to_string());
-
-    Ok((rp_id, origin))
+/// Returns the configured WebAuthn `(rp_id, origin)`.
+/// Returns `AppError::NotConfigured` if passkeys are disabled.
+pub fn webauthn_rp(config: &AppConfig) -> AppResult<(&str, &str)> {
+    config.webauthn_rp().ok().flatten().ok_or_else(|| {
+        AppError::NotConfigured(
+            "passkeys are disabled: the server operator must set WEBAUTHN_RP_ID and \
+             WEBAUTHN_RP_ORIGIN"
+                .to_string(),
+        )
+    })
 }
 
 /// Defence in depth against script injection: the UI loads scripts only from its own origin

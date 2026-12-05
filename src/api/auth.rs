@@ -1,7 +1,7 @@
 use crate::{
     api::{
         AdminUser, AppState, AuthUser, build_clear_session_cookie, build_session_cookie,
-        resolve_webauthn_rp_and_origin,
+        webauthn_rp,
     },
     auth::{
         SESSION_COOKIE_NAME, create_session, delete_session_by_token, delete_user_sessions,
@@ -180,14 +180,13 @@ pub async fn delete_passkey(
 pub async fn passkey_register_start(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
-    headers: HeaderMap,
 ) -> AppResult<Json<StartRegistrationResponse>> {
-    let (rp_id, origin) = resolve_webauthn_rp_and_origin(&state.config, &headers)?;
+    let (rp_id, origin) = webauthn_rp(&state.config)?;
     let resp = webauthn::start_registration(
         &state.pool,
         &user,
-        &rp_id,
-        &origin,
+        rp_id,
+        origin,
         &state.config.webauthn_rp_name,
     )
     .await?;
@@ -216,16 +215,15 @@ pub struct PasskeyLoginStartRequest {
 
 pub async fn passkey_login_start(
     State(state): State<AppState>,
-    headers: HeaderMap,
     body: Option<Json<PasskeyLoginStartRequest>>,
 ) -> AppResult<Json<StartAuthenticationResponse>> {
-    let (rp_id, origin) = resolve_webauthn_rp_and_origin(&state.config, &headers)?;
+    let (rp_id, origin) = webauthn_rp(&state.config)?;
     let username = body.and_then(|Json(b)| b.username);
     let resp = webauthn::start_authentication(
         &state.pool,
         username.as_deref(),
-        &rp_id,
-        &origin,
+        rp_id,
+        origin,
         &state.config.webauthn_rp_name,
     )
     .await?;

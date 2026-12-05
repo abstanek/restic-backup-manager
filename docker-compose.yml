@@ -8,7 +8,7 @@ services:
     environment:
       # Colon-separated root directories exposed in the UI path picker
       BACKUP_ROOTS: "/sources"
-      # Optional: set explicitly when serving behind a reverse proxy with HTTPS for Passkeys
+      # Optional: set both to enable passkeys. The origin must match the URL users open.
       # WEBAUTHN_RP_ID: "backups.example.com"
       # WEBAUTHN_RP_ORIGIN: "https://backups.example.com"
       # COOKIE_SECURE: "true"

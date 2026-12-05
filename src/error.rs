@@ -22,6 +22,9 @@ pub enum AppError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    #[error("not configured: {0}")]
+    NotConfigured(String),
+
     #[error("restic error: {0}")]
     Restic(String),
 
@@ -46,6 +49,9 @@ impl IntoResponse for AppError {
             AppError::Forbidden(m) => (StatusCode::FORBIDDEN, "forbidden", m.clone()),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, "not_found", m.clone()),
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
+            AppError::NotConfigured(m) => {
+                (StatusCode::NOT_IMPLEMENTED, "not_configured", m.clone())
+            }
             AppError::Restic(m) => (StatusCode::BAD_GATEWAY, "restic_error", m.clone()),
             AppError::Database(e) => {
                 let s = e.to_string();

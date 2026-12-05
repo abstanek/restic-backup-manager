@@ -1714,7 +1714,6 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
- "url",
  "uuid",
  "webauthn-authenticator-rs",
  "webauthn-rs",

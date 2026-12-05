@@ -1,3 +1,4 @@
+use anyhow::bail;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone)]
@@ -99,6 +100,21 @@ impl AppConfig {
             session_ttl_hours,
             cookie_secure,
             scheduler_interval_secs,
+        }
+    }
+
+    /// Returns the WebAuthn relying party as `(rp_id, origin)`, or `None` if passkeys are
+    /// disabled.
+    ///
+    /// Passkeys are enabled only if both `WEBAUTHN_RP_ID` and `WEBAUTHN_RP_ORIGIN` are set.
+    /// Returns an error if exactly one of them is set. The relying party is never derived
+    /// from request headers, because a client controls them.
+    pub fn webauthn_rp(&self) -> anyhow::Result<Option<(&str, &str)>> {
+        match (&self.webauthn_rp_id, &self.webauthn_rp_origin) {
+            (Some(id), Some(origin)) => Ok(Some((id, origin))),
+            (None, None) => Ok(None),
+            (Some(_), None) => bail!("WEBAUTHN_RP_ID is set but WEBAUTHN_RP_ORIGIN is not"),
+            (None, Some(_)) => bail!("WEBAUTHN_RP_ORIGIN is set but WEBAUTHN_RP_ID is not"),
         }
     }
 }

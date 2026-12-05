@@ -49,7 +49,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
    ======================================================================
    ```
 
-4. Open `http://localhost:8080`, sign in, change your password or register a Passkey under **Security & Users**, add a repository, and configure your backup schedules.
+4. Open `http://localhost:8080`, sign in, change your password under **Security & Users**, add a repository, and configure your backup schedules.
 
 ## Configuration (Environment Variables)
 
@@ -65,16 +65,18 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 | `ADMIN_USERNAME` | `admin` | Initial admin username created on first start |
 | `ADMIN_PASSWORD` | *(random)* | Optional fixed initial admin password (if unset, a random password is generated and logged) |
 | `APP_SECRET_KEY` | *(auto-generated)* | Optional 64-hex-char (32-byte) key for encrypting stored repository secrets |
-| `WEBAUTHN_RP_ID` | *(derived from Host/Origin)* | WebAuthn Relying Party ID (e.g. `backups.example.com`) |
-| `WEBAUTHN_RP_ORIGIN` | *(derived from Host/Origin)* | Expected WebAuthn origin (e.g. `https://backups.example.com`) |
+| `WEBAUTHN_RP_ID` | *(unset, passkeys disabled)* | WebAuthn Relying Party ID, for example `backups.example.com`. Required for passkeys. |
+| `WEBAUTHN_RP_ORIGIN` | *(unset, passkeys disabled)* | Exact origin that users open in the browser, for example `https://backups.example.com`. Required for passkeys. |
 | `WEBAUTHN_RP_NAME` | `Restic Backup Manager` | Display name shown during Passkey registration |
 | `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS |
 | `SESSION_TTL_HOURS` | `168` (7 days) | Session lifetime in hours |
 | `SCHEDULER_INTERVAL_SECS` | `15` | How often the scheduler checks for due cron jobs |
 
-## Passkeys Behind a Reverse Proxy
+## Enable passkeys
 
-Browsers require either `localhost` or HTTPS for WebAuthn/Passkeys. When deploying behind Nginx, Caddy, or Traefik with TLS, set:
+Passkeys are disabled until you set both `WEBAUTHN_RP_ID` and `WEBAUTHN_RP_ORIGIN`. If only one is set, the server exits at startup with an error. The server never derives these values from request headers.
+
+Browsers require HTTPS or `localhost` for WebAuthn. Behind a reverse proxy that terminates TLS, set:
 
 ```yaml
 environment:
@@ -82,6 +84,16 @@ environment:
   WEBAUTHN_RP_ORIGIN: "https://backups.example.com"
   COOKIE_SECURE: "true"
 ```
+
+For local use without TLS, set:
+
+```yaml
+environment:
+  WEBAUTHN_RP_ID: "localhost"
+  WEBAUTHN_RP_ORIGIN: "http://localhost:8080"
+```
+
+`WEBAUTHN_RP_ORIGIN` must match the scheme, host, and port in the browser's address bar. A passkey works only for the `WEBAUTHN_RP_ID` it was registered with, so changing that value invalidates existing passkeys.
 
 ## Local Development
 

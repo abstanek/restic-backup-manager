@@ -19,6 +19,11 @@ async fn main() -> anyhow::Result<()> {
     fmt().with_env_filter(filter).with_target(false).init();
 
     let config = AppConfig::from_env();
+    if config.webauthn_rp()?.is_none() {
+        tracing::info!(
+            "Passkeys are disabled. Set WEBAUTHN_RP_ID and WEBAUTHN_RP_ORIGIN to enable them"
+        );
+    }
     std::fs::create_dir_all(&config.data_dir)
         .with_context(|| format!("failed to create DATA_DIR {}", config.data_dir.display()))?;
     std::fs::create_dir_all(&config.restic_cache_dir).with_context(|| {

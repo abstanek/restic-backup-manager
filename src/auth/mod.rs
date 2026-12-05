@@ -1,0 +1,231 @@
+pub mod cbor;
+pub mod webauthn;
+
+use crate::{config::AppConfig, db::UserRow, error::{AppError, AppResult}};
+use argon2::{
+    Argon2,
+    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString, rand_core::OsRng},
+};
+use chrono::{Duration, Utc};
+use rand::Rng;
+use sha2::{Digest, Sha256};
+use sqlx::SqlitePool;
+use uuid::Uuid;
+
+pub const SESSION_COOKIE_NAME: &str = "rbm_session";
+
+pub fn hash_password(password: &str) -> AppResult<String> {
+    let salt = SaltString::generate(&mut OsRng);
+    let argon2 = Argon2::default();
+    let hash = argon2
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("password hashing failed: {e}")))?;
+    Ok(hash.to_string())
+}
+
+pub fn verify_password(password: &str, hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Generate a cryptographically random password easy to copy from container logs.
+pub fn generate_random_password(len: usize) -> String {
+    const CHARSET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%&*-_";
+    let mut rng = rand::rngs::OsRng;
+    (0..len)
+        .map(|_| {
+            let idx = rng.gen_range(0..CHARSET.len());
+            CHARSET[idx] as char
+        })
+        .collect()
+}
+
+fn hash_session_token(token: &str) -> String {
+    let digest = Sha256::digest(token.as_bytes());
+    hex::encode(digest)
+}
+
+/// Ensures at least one user exists on first start.
+/// If the `users` table is empty, creates the initial admin account with either `ADMIN_PASSWORD`
+/// or a freshly generated random password, and logs it prominently so the operator can read it from logs.
+pub async fn ensure_admin_user(pool: &SqlitePool, config: &AppConfig) -> AppResult<Option<String>> {
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
+        .fetch_one(pool)
+        .await?;
+
+    if count.0 > 0 {
+        return Ok(None);
+    }
+
+    let (password, generated) = match &config.admin_password {
+        Some(pw) => (pw.clone(), false),
+        None => (generate_random_password(24), true),
+    };
+
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    let password_hash = hash_password(&password)?;
+
+    sqlx::query(
+        "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&config.admin_username)
+    .bind(&password_hash)
+    .bind(&now)
+    .bind(&now)
+    .execute(pool)
+    .await?;
+
+    if generated {
+        tracing::warn!("======================================================================");
+        tracing::warn!("FIRST START: Initial admin account created!");
+        tracing::warn!("  Username: {}", config.admin_username);
+        tracing::warn!("  Password: {}", password);
+        tracing::warn!("Please sign in and change this password or register a Passkey.");
+        tracing::warn!("======================================================================");
+    } else {
+        tracing::info!(
+            username = %config.admin_username,
+            "Initial admin account created from ADMIN_PASSWORD environment variable"
+        );
+    }
+
+    Ok(Some(password))
+}
+
+pub async fn create_session(
+    pool: &SqlitePool,
+    user_id: &str,
+    ttl_hours: i64,
+    user_agent: Option<&str>,
+) -> AppResult<String> {
+    let mut raw = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut raw);
+    let token = hex::encode(raw);
+    let token_hash = hash_session_token(&token);
+
+    let now = Utc::now();
+    let expires_at = now + Duration::hours(ttl_hours);
+    let id = Uuid::new_v4().to_string();
+
+    sqlx::query(
+        "INSERT INTO sessions (id, token_hash, user_id, expires_at, created_at, user_agent)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&id)
+    .bind(&token_hash)
+    .bind(user_id)
+    .bind(expires_at.to_rfc3339())
+    .bind(now.to_rfc3339())
+    .bind(user_agent)
+    .execute(pool)
+    .await?;
+
+    Ok(token)
+}
+
+pub async fn get_user_by_session_token(
+    pool: &SqlitePool,
+    token: &str,
+) -> AppResult<Option<UserRow>> {
+    let token_hash = hash_session_token(token);
+    let now = Utc::now().to_rfc3339();
+
+    let user: Option<UserRow> = sqlx::query_as(
+        "SELECT u.id, u.username, u.password_hash, u.is_admin, u.created_at, u.updated_at
+         FROM sessions s
+         INNER JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ? AND s.expires_at > ?",
+    )
+    .bind(&token_hash)
+    .bind(&now)
+    .fetch_optional(pool)
+    .await?;
+
+    Ok(user)
+}
+
+pub async fn delete_session_by_token(pool: &SqlitePool, token: &str) -> AppResult<()> {
+    let token_hash = hash_session_token(token);
+    sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
+        .bind(&token_hash)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn delete_user_sessions(pool: &SqlitePool, user_id: &str) -> AppResult<()> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ?")
+        .bind(user_id)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn cleanup_expired_auth_records(pool: &SqlitePool) -> AppResult<()> {
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    sqlx::query("DELETE FROM webauthn_challenges WHERE expires_at <= ?")
+        .bind(&now)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::init_pool;
+
+    #[test]
+    fn password_hashing_and_verification() {
+        let pw = generate_random_password(24);
+        assert_eq!(pw.len(), 24);
+        let hashed = hash_password(&pw).unwrap();
+        assert!(verify_password(&pw, &hashed));
+        assert!(!verify_password("wrong-password", &hashed));
+    }
+
+    #[tokio::test]
+    async fn first_start_admin_bootstrap_is_idempotent() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let config = AppConfig::from_env();
+
+        let pw1 = ensure_admin_user(&pool, &config).await.unwrap();
+        assert!(pw1.is_some());
+        let pw1 = pw1.unwrap();
+
+        // Second start should not recreate or overwrite admin
+        let pw2 = ensure_admin_user(&pool, &config).await.unwrap();
+        assert!(pw2.is_none());
+
+        let admin: UserRow = sqlx::query_as("SELECT * FROM users WHERE username = 'admin'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(admin.is_admin);
+        assert!(verify_password(&pw1, &admin.password_hash));
+
+        // Session roundtrip
+        let token = create_session(&pool, &admin.id, 24, Some("test-agent"))
+            .await
+            .unwrap();
+        let found = get_user_by_session_token(&pool, &token)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.id, admin.id);
+
+        delete_session_by_token(&pool, &token).await.unwrap();
+        assert!(get_user_by_session_token(&pool, &token).await.unwrap().is_none());
+    }
+}

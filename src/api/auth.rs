@@ -57,7 +57,7 @@ pub async fn login_password(
         return Err(AppError::Unauthorized("invalid username or password".to_string()));
     };
 
-    if !verify_password(&req.password, &user.password_hash) {
+    if !verify_password(&req.password, &user.password_hash).await? {
         return Err(AppError::Unauthorized("invalid username or password".to_string()));
     }
 
@@ -107,13 +107,13 @@ pub async fn change_password(
             "new password must be at least 8 characters".to_string(),
         ));
     }
-    if !verify_password(&req.current_password, &user.password_hash) {
+    if !verify_password(&req.current_password, &user.password_hash).await? {
         return Err(AppError::Unauthorized(
             "current password is incorrect".to_string(),
         ));
     }
 
-    let new_hash = hash_password(&req.new_password)?;
+    let new_hash = hash_password(&req.new_password).await?;
     let now = Utc::now().to_rfc3339();
     sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
         .bind(&new_hash)
@@ -292,7 +292,7 @@ pub async fn create_user(
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
-    let pw_hash = hash_password(&req.password)?;
+    let pw_hash = hash_password(&req.password).await?;
 
     sqlx::query(
         "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
@@ -350,7 +350,7 @@ pub async fn admin_reset_password(
             "password must be at least 8 characters".to_string(),
         ));
     }
-    let hash = hash_password(&req.new_password)?;
+    let hash = hash_password(&req.new_password).await?;
     let now = Utc::now().to_rfc3339();
     let res = sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
         .bind(&hash)

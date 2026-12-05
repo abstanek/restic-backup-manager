@@ -13,7 +13,25 @@ use uuid::Uuid;
 
 pub const SESSION_COOKIE_NAME: &str = "rbm_session";
 
-pub fn hash_password(password: &str) -> AppResult<String> {
+/// Hashes `password` with Argon2id on the blocking thread pool.
+pub async fn hash_password(password: &str) -> AppResult<String> {
+    let password = password.to_owned();
+    run_blocking(move || hash_password_sync(&password)).await?
+}
+
+/// Returns whether `password` matches the Argon2 `hash`. Runs on the blocking thread pool.
+pub async fn verify_password(password: &str, hash: &str) -> AppResult<bool> {
+    let (password, hash) = (password.to_owned(), hash.to_owned());
+    run_blocking(move || verify_password_sync(&password, &hash)).await
+}
+
+async fn run_blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> AppResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("password hashing task failed: {e}")))
+}
+
+fn hash_password_sync(password: &str) -> AppResult<String> {
     let salt = SaltString::generate(&mut OsRng);
     let argon2 = Argon2::default();
     let hash = argon2
@@ -22,7 +40,7 @@ pub fn hash_password(password: &str) -> AppResult<String> {
     Ok(hash.to_string())
 }
 
-pub fn verify_password(password: &str, hash: &str) -> bool {
+fn verify_password_sync(password: &str, hash: &str) -> bool {
     let Ok(parsed) = PasswordHash::new(hash) else {
         return false;
     };
@@ -67,7 +85,7 @@ pub async fn ensure_admin_user(pool: &SqlitePool, config: &AppConfig) -> AppResu
 
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
-    let password_hash = hash_password(&password)?;
+    let password_hash = hash_password(&password).await?;
 
     sqlx::query(
         "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
@@ -189,9 +207,9 @@ mod tests {
     fn password_hashing_and_verification() {
         let pw = generate_random_password(24);
         assert_eq!(pw.len(), 24);
-        let hashed = hash_password(&pw).unwrap();
-        assert!(verify_password(&pw, &hashed));
-        assert!(!verify_password("wrong-password", &hashed));
+        let hashed = hash_password_sync(&pw).unwrap();
+        assert!(verify_password_sync(&pw, &hashed));
+        assert!(!verify_password_sync("wrong-password", &hashed));
     }
 
     #[tokio::test]
@@ -212,7 +230,7 @@ mod tests {
             .await
             .unwrap();
         assert!(admin.is_admin);
-        assert!(verify_password(&pw1, &admin.password_hash));
+        assert!(verify_password_sync(&pw1, &admin.password_hash));
 
         // Session roundtrip
         let token = create_session(&pool, &admin.id, 24, Some("test-agent"))

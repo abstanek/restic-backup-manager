@@ -63,7 +63,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 | `BACKUP_ROOTS` | `/sources` (if present, else `/`) | Colon-separated root paths accessible in the UI path picker |
 | `ALLOW_UNRESTRICTED_PATHS` | `false` | Allow browsing outside `BACKUP_ROOTS` |
 | `ADMIN_USERNAME` | `admin` | Initial admin username created on first start |
-| `ADMIN_PASSWORD` | *(random)* | Optional fixed initial admin password (if unset, a random password is generated and logged) |
+| `ADMIN_PASSWORD` | *(random)* | Optional fixed initial admin password of at least 12 characters. If unset, the server generates a random password and logs it. |
 | `APP_SECRET_KEY` | *(auto-generated)* | Optional 64-hex-char (32-byte) key for encrypting stored repository secrets |
 | `WEBAUTHN_RP_ID` | *(unset, passkeys disabled)* | WebAuthn Relying Party ID, for example `backups.example.com`. Required for passkeys. |
 | `WEBAUTHN_RP_ORIGIN` | *(unset, passkeys disabled)* | Exact origin that users open in the browser, for example `https://backups.example.com`. Required for passkeys. |

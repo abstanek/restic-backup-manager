@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 pub const SESSION_COOKIE_NAME: &str = "rbm_session";
 
+const MIN_ADMIN_PASSWORD_LEN: usize = 12;
+
 /// Hashes `password` with Argon2id on the blocking thread pool.
 pub async fn hash_password(password: &str) -> AppResult<String> {
     let password = password.to_owned();
@@ -80,6 +82,11 @@ pub async fn ensure_admin_user(pool: &SqlitePool, config: &AppConfig) -> AppResu
     }
 
     let (password, generated) = match &config.admin_password {
+        Some(pw) if pw.chars().count() < MIN_ADMIN_PASSWORD_LEN => {
+            return Err(AppError::BadRequest(format!(
+                "ADMIN_PASSWORD must be at least {MIN_ADMIN_PASSWORD_LEN} characters"
+            )));
+        }
         Some(pw) => (pw.clone(), false),
         None => (generate_random_password(24), true),
     };

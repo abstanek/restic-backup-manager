@@ -11,7 +11,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 - **Authentication & Passkeys**:
   - Username & password login using Argon2id password hashing and `HttpOnly` SQLite-backed session cookies.
   - On first start, automatically creates the `admin` account with a cryptographically random 24-character password written to the server logs.
-  - Native WebAuthn/FIDO2 **Passkey** registration and passwordless sign-in (supports ES256, EdDSA, and RS256; discoverable and non-discoverable credentials).
+  - Native WebAuthn/FIDO2 **Passkey** registration and passwordless sign-in (supports ES256, EdDSA, and RS256; discoverable credentials only).
   - Multi-user admin management.
 
 ## Quick Start (Docker Compose)
@@ -101,6 +101,8 @@ environment:
 ```
 
 `WEBAUTHN_RP_ORIGIN` must match the scheme, host, and port in the browser's address bar. A passkey works only for the `WEBAUTHN_RP_ID` it was registered with, so changing that value invalidates existing passkeys.
+
+Sign-in uses discoverable credentials only, so you do not enter a username. Registration requires the authenticator to create a discoverable credential. A hardware security key registered before this requirement existed might hold a non-discoverable credential, which can no longer sign in; register that key again.
 
 ## Local Development
 

@@ -187,12 +187,8 @@ async function handlePasskeyLogin() {
     return;
   }
 
-  const username = document.getElementById("login-username").value.trim();
   try {
-    const startRes = await api("/auth/passkey/login/start", {
-      method: "POST",
-      body: username ? { username } : {},
-    });
+    const startRes = await api("/auth/passkey/login/start", { method: "POST" });
     const pk = startRes.publicKey;
     const publicKey = {
       ...pk,

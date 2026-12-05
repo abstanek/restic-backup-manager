@@ -29,6 +29,7 @@ sha2 = "0.10"
 base64 = "0.22"
 hex = "0.4"
 webauthn-rs = { version = "0.5", features = ["danger-allow-state-serialisation", "conditional-ui"] }
+webauthn-rs-proto = "0.5"
 
 # Utilities & logging
 anyhow = "1"

@@ -21,6 +21,7 @@ use std::{
 use tower::ServiceExt;
 use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
 use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse, Url};
+use webauthn_rs_proto::AllowCredentials;
 
 fn create_fake_restic_script(dir: &Path) -> PathBuf {
     let script_path = dir.join("fake-restic");
@@ -227,13 +228,22 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
     assert_eq!(resp.status(), StatusCode::OK);
     let reg_start = read_json(resp).await;
     let reg_state_id = reg_start["stateId"].as_str().unwrap().to_string();
-    let ccr: CreationChallengeResponse = serde_json::from_value(
+    assert_eq!(
+        reg_start["publicKey"]["authenticatorSelection"]["residentKey"],
+        "required"
+    );
+    let mut ccr: CreationChallengeResponse = serde_json::from_value(
         serde_json::json!({ "publicKey": reg_start["publicKey"] }),
     )
     .unwrap();
+    // SoftPasskey refuses to create a discoverable credential, so drop the requirement.
+    let selection = ccr.public_key.authenticator_selection.as_mut().unwrap();
+    selection.resident_key = None;
+    selection.require_resident_key = false;
     let reg_cred = authenticator
         .do_registration(origin_url.clone(), ccr)
         .unwrap();
+    let cred_id = reg_cred.raw_id.clone();
 
     let resp = app
         .clone()
@@ -264,8 +274,7 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
             Request::builder()
                 .method(Method::POST)
                 .uri("/api/auth/passkey/login/start")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(serde_json::json!({ "username": "admin" }).to_string()))
+                .body(Body::empty())
                 .unwrap(),
         )
         .await
@@ -273,13 +282,23 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
     assert_eq!(resp.status(), StatusCode::OK);
     let auth_start = read_json(resp).await;
     let auth_state_id = auth_start["stateId"].as_str().unwrap().to_string();
-    let rcr: RequestChallengeResponse = serde_json::from_value(
+    let mut rcr: RequestChallengeResponse = serde_json::from_value(
         serde_json::json!({ "publicKey": auth_start["publicKey"] }),
     )
     .unwrap();
-    let auth_cred = authenticator
+    // SoftPasskey cannot look up discoverable credentials, so name the credential for it and
+    // add the user handle that a discoverable authenticator returns.
+    assert!(rcr.public_key.allow_credentials.is_empty());
+    rcr.public_key.allow_credentials = vec![AllowCredentials {
+        type_: "public-key".into(),
+        id: cred_id,
+        transports: None,
+    }];
+    let mut auth_cred = authenticator
         .do_authentication(origin_url, rcr)
         .unwrap();
+    let admin_id = uuid::Uuid::parse_str(login_body["user"]["id"].as_str().unwrap()).unwrap();
+    auth_cred.response.user_handle = Some(admin_id.as_bytes().to_vec().into());
 
     let resp = app
         .clone()

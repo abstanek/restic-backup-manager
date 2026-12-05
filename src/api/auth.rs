@@ -249,20 +249,12 @@ pub async fn passkey_register_finish(
     Ok(Json(PasskeySummary::from(saved)))
 }
 
-#[derive(Deserialize, Default)]
-pub struct PasskeyLoginStartRequest {
-    pub username: Option<String>,
-}
-
 pub async fn passkey_login_start(
     State(state): State<AppState>,
-    body: Option<Json<PasskeyLoginStartRequest>>,
 ) -> AppResult<Json<StartAuthenticationResponse>> {
     let (rp_id, origin) = webauthn_rp(&state.config)?;
-    let username = body.and_then(|Json(b)| b.username);
     let resp = webauthn::start_authentication(
         &state.pool,
-        username.as_deref(),
         rp_id,
         origin,
         &state.config.webauthn_rp_name,

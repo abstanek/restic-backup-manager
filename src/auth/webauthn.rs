@@ -1,7 +1,8 @@
 //! Passkey (WebAuthn / FIDO2) registration and authentication powered by `webauthn-rs`.
 //!
-//! Supports both username-scoped passkey authentication and discoverable (usernameless) passkey
-//! authentication, with ceremony state persisted in SQLite.
+//! Sign-in uses discoverable (usernameless) credentials only, so the server never has to tell
+//! an unauthenticated client which credentials a username owns. Ceremony state is persisted
+//! in SQLite.
 
 use crate::{
     db::{PasskeyRow, UserRow},
@@ -13,9 +14,10 @@ use sqlx::SqlitePool;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
     CreationChallengeResponse, CredentialID, DiscoverableAuthentication, DiscoverableKey, Passkey,
-    PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
+    PasskeyRegistration, PublicKeyCredential, RegisterPublicKeyCredential,
     RequestChallengeResponse, Url, Webauthn, WebauthnBuilder,
 };
+use webauthn_rs_proto::ResidentKeyRequirement;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,9 +109,15 @@ pub async fn start_registration(
         Some(exclude_ids)
     };
 
-    let (ccr, reg_state) = webauthn
+    let (mut ccr, reg_state) = webauthn
         .start_passkey_registration(user_uuid, &user.username, &user.username, exclude)
         .map_err(|e| AppError::BadRequest(format!("failed to start passkey registration: {e}")))?;
+
+    // webauthn-rs discourages discoverable credentials by default. Sign-in needs one.
+    if let Some(selection) = ccr.public_key.authenticator_selection.as_mut() {
+        selection.resident_key = Some(ResidentKeyRequirement::Required);
+        selection.require_resident_key = true;
+    }
 
     let state_json = serde_json::to_string(&reg_state)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("failed to serialize reg state: {e}")))?;
@@ -198,57 +206,20 @@ pub async fn finish_registration(
     Ok(saved)
 }
 
-/// Start WebAuthn passkey authentication.
-/// If `username` is provided and matches a user with passkeys, initiates a targeted authentication;
-/// otherwise initiates a discoverable (usernameless) passkey authentication.
+/// Start a discoverable (usernameless) WebAuthn passkey authentication.
 pub async fn start_authentication(
     pool: &SqlitePool,
-    username: Option<&str>,
     rp_id: &str,
     origin: &str,
     rp_name: &str,
 ) -> AppResult<StartAuthenticationResponse> {
     let webauthn = build_webauthn(rp_id, origin, rp_name)?;
 
-    let mut targeted: Option<(String, Vec<Passkey>)> = None;
-    if let Some(uname) = username.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(user) = sqlx::query_as::<_, UserRow>("SELECT * FROM users WHERE username = ?")
-            .bind(uname)
-            .fetch_optional(pool)
-            .await?
-        {
-            let rows: Vec<PasskeyRow> =
-                sqlx::query_as("SELECT * FROM passkeys WHERE user_id = ?")
-                    .bind(&user.id)
-                    .fetch_all(pool)
-                    .await?;
-            let passkeys: Vec<Passkey> = rows
-                .iter()
-                .filter_map(|r| parse_stored_passkey(r).ok())
-                .collect();
-            if !passkeys.is_empty() {
-                targeted = Some((user.id, passkeys));
-            }
-        }
-    }
-
-    let (kind, user_id, rcr, state_json) = if let Some((uid, passkeys)) = targeted {
-        let (rcr, auth_state) = webauthn
-            .start_passkey_authentication(&passkeys)
-            .map_err(|e| AppError::BadRequest(format!("failed to start passkey login: {e}")))?;
-        let state_json = serde_json::to_string(&auth_state)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("failed to serialize auth state: {e}")))?;
-        ("login", Some(uid), rcr, state_json)
-    } else {
-        let (rcr, disc_state) = webauthn
-            .start_discoverable_authentication()
-            .map_err(|e| {
-                AppError::BadRequest(format!("failed to start discoverable passkey login: {e}"))
-            })?;
-        let state_json = serde_json::to_string(&disc_state)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("failed to serialize auth state: {e}")))?;
-        ("discoverable_login", None, rcr, state_json)
-    };
+    let (rcr, disc_state) = webauthn
+        .start_discoverable_authentication()
+        .map_err(|e| AppError::BadRequest(format!("failed to start passkey login: {e}")))?;
+    let state_json = serde_json::to_string(&disc_state)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("failed to serialize auth state: {e}")))?;
 
     let state_id = Uuid::new_v4().to_string();
     let now = Utc::now();
@@ -257,11 +228,9 @@ pub async fn start_authentication(
     sqlx::query(
         "INSERT INTO webauthn_challenges
          (id, kind, user_id, rp_id, origin, state_json, expires_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, 'discoverable_login', NULL, ?, ?, ?, ?, ?)",
     )
     .bind(&state_id)
-    .bind(kind)
-    .bind(&user_id)
     .bind(rp_id)
     .bind(origin)
     .bind(&state_json)
@@ -283,63 +252,34 @@ pub async fn finish_authentication(
     req: FinishAuthenticationRequest,
 ) -> AppResult<UserRow> {
     let challenge_row =
-        consume_challenge_state(pool, &req.state_id, &["login", "discoverable_login"]).await?;
+        consume_challenge_state(pool, &req.state_id, &["discoverable_login"]).await?;
     let webauthn = build_webauthn(&challenge_row.rp_id, &challenge_row.origin, rp_name)?;
 
-    let (mut passkey_row, mut passkey, auth_result) = if challenge_row.kind == "login" {
-        let auth_state: PasskeyAuthentication = serde_json::from_str(&challenge_row.state_json)
-            .map_err(|e| AppError::Internal(anyhow::anyhow!("corrupted auth state: {e}")))?;
+    let disc_state: DiscoverableAuthentication = serde_json::from_str(&challenge_row.state_json)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("corrupted auth state: {e}")))?;
 
-        let auth_result = webauthn
-            .finish_passkey_authentication(&req.credential, &auth_state)
-            .map_err(|e| AppError::Unauthorized(format!("passkey verification failed: {e}")))?;
+    let (user_uuid, cred_id) = webauthn
+        .identify_discoverable_authentication(&req.credential)
+        .map_err(|e| AppError::Unauthorized(format!("could not identify passkey: {e}")))?;
 
-        let cred_bytes: &[u8] = auth_result.cred_id().as_ref();
-        let row: PasskeyRow = sqlx::query_as("SELECT * FROM passkeys WHERE credential_id = ?")
-            .bind(cred_bytes)
-            .fetch_optional(pool)
-            .await?
-            .ok_or_else(|| AppError::Unauthorized("unknown passkey credential".to_string()))?;
-
-        if let Some(expected_uid) = &challenge_row.user_id {
-            if expected_uid != &row.user_id {
-                return Err(AppError::Unauthorized(
-                    "passkey does not match user".to_string(),
-                ));
-            }
-        }
-
-        let pk = parse_stored_passkey(&row)?;
-        (row, pk, auth_result)
-    } else {
-        let disc_state: DiscoverableAuthentication =
-            serde_json::from_str(&challenge_row.state_json)
-                .map_err(|e| AppError::Internal(anyhow::anyhow!("corrupted auth state: {e}")))?;
-
-        let (user_uuid, cred_id) = webauthn
-            .identify_discoverable_authentication(&req.credential)
-            .map_err(|e| AppError::Unauthorized(format!("could not identify passkey: {e}")))?;
-
-        let row: PasskeyRow = sqlx::query_as("SELECT * FROM passkeys WHERE credential_id = ?")
+    let mut passkey_row: PasskeyRow =
+        sqlx::query_as("SELECT * FROM passkeys WHERE credential_id = ?")
             .bind(cred_id)
             .fetch_optional(pool)
             .await?
             .ok_or_else(|| AppError::Unauthorized("unknown passkey credential".to_string()))?;
 
-        if row.user_id != user_uuid.to_string() {
-            return Err(AppError::Unauthorized(
-                "passkey user handle mismatch".to_string(),
-            ));
-        }
+    if passkey_row.user_id != user_uuid.to_string() {
+        return Err(AppError::Unauthorized(
+            "passkey user handle mismatch".to_string(),
+        ));
+    }
 
-        let pk = parse_stored_passkey(&row)?;
-        let disc_key = DiscoverableKey::from(pk.clone());
-        let auth_result = webauthn
-            .finish_discoverable_authentication(&req.credential, disc_state, &[disc_key])
-            .map_err(|e| AppError::Unauthorized(format!("passkey verification failed: {e}")))?;
-
-        (row, pk, auth_result)
-    };
+    let mut passkey = parse_stored_passkey(&passkey_row)?;
+    let disc_key = DiscoverableKey::from(passkey.clone());
+    let auth_result = webauthn
+        .finish_discoverable_authentication(&req.credential, disc_state, &[disc_key])
+        .map_err(|e| AppError::Unauthorized(format!("passkey verification failed: {e}")))?;
 
     // Apply WebAuthn counter / backup flag updates as required by spec
     passkey.update_credential(&auth_result);
@@ -414,6 +354,7 @@ mod tests {
     use super::*;
     use crate::{auth::ensure_admin_user, config::AppConfig, db::init_pool};
     use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+    use webauthn_rs_proto::AllowCredentials;
 
     #[tokio::test]
     async fn webauthn_rs_passkey_registration_and_authentication() {
@@ -436,9 +377,19 @@ mod tests {
         let reg_start = start_registration(&pool, &admin, rp_id, origin, rp_name)
             .await
             .unwrap();
+        // The server must ask for a discoverable credential. SoftPasskey refuses to create
+        // one, so drop the requirement before handing it the options.
+        let mut options = reg_start.options;
+        let selection = options.public_key.authenticator_selection.as_mut().unwrap();
+        assert_eq!(selection.resident_key, Some(ResidentKeyRequirement::Required));
+        assert!(selection.require_resident_key);
+        selection.resident_key = None;
+        selection.require_resident_key = false;
         let reg_cred = authenticator
-            .do_registration(origin_url.clone(), reg_start.options)
+            .do_registration(origin_url.clone(), options)
             .unwrap();
+
+        let cred_id = reg_cred.raw_id.clone();
 
         let saved = finish_registration(
             &pool,
@@ -454,13 +405,24 @@ mod tests {
         .unwrap();
         assert_eq!(saved.name, "SoftPasskey Test");
 
-        // 2. Authenticate with username-scoped passkey login
-        let auth_start = start_authentication(&pool, Some("admin"), rp_id, origin, rp_name)
+        // 2. Authenticate with a discoverable passkey login. SoftPasskey cannot look up
+        // discoverable credentials, so name the credential for it and add the user handle
+        // that a discoverable authenticator returns.
+        let auth_start = start_authentication(&pool, rp_id, origin, rp_name)
             .await
             .unwrap();
-        let auth_cred = authenticator
-            .do_authentication(origin_url, auth_start.options)
+        let mut options = auth_start.options;
+        assert!(options.public_key.allow_credentials.is_empty());
+        options.public_key.allow_credentials = vec![AllowCredentials {
+            type_: "public-key".into(),
+            id: cred_id,
+            transports: None,
+        }];
+        let mut auth_cred = authenticator
+            .do_authentication(origin_url, options)
             .unwrap();
+        let user_handle = Uuid::parse_str(&admin.id).unwrap().as_bytes().to_vec();
+        auth_cred.response.user_handle = Some(user_handle.into());
 
         let logged_in = finish_authentication(
             &pool,

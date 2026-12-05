@@ -492,3 +492,63 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Returns a config for tests that never run restic or touch the filesystem.
+fn bare_config() -> AppConfig {
+    let none = Path::new("/nonexistent");
+    test_config(none, none, none)
+}
+
+#[tokio::test]
+async fn responses_carry_a_csp_that_blocks_inline_script() {
+    let (app, _) = build_app(bare_config()).await;
+
+    for uri in ["/", "/app.js", "/api/health", "/api/repositories"] {
+        let resp = app
+            .clone()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let csp = resp
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .unwrap_or_else(|| panic!("{uri}: missing Content-Security-Policy"))
+            .to_str()
+            .unwrap();
+        let script_src = csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .unwrap_or_else(|| panic!("{uri}: no script-src directive in {csp}"));
+        assert_eq!(script_src, "script-src 'self'", "{uri}");
+    }
+}
+
+/// Returns each inline event handler attribute, such as `onclick="`, found in `source`.
+fn inline_event_handlers(source: &str) -> Vec<&str> {
+    source
+        .match_indices(" on")
+        .filter_map(|(start, _)| {
+            let rest = &source[start + 1..];
+            let name_len = rest.find(|c: char| !c.is_ascii_lowercase())?;
+            (name_len > 2 && rest[name_len..].starts_with("=\"")).then(|| &rest[..name_len + 2])
+        })
+        .collect()
+}
+
+#[test]
+fn web_ui_has_no_inline_event_handlers() {
+    assert_eq!(
+        inline_event_handlers(r#"<b onclick="f()"> a.onclick = f; on = "x""#),
+        vec![r#"onclick=""#]
+    );
+
+    for (name, source) in [
+        ("web/app.js", include_str!("../web/app.js")),
+        ("web/index.html", include_str!("../web/index.html")),
+    ] {
+        assert_eq!(inline_event_handlers(source), Vec::<&str>::new(), "{name}");
+        assert!(!source.contains("javascript:"), "{name}");
+    }
+    assert!(!include_str!("../web/index.html").contains("<script>"));
+}

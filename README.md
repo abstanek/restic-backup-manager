@@ -89,3 +89,8 @@ environment:
 cargo test
 cargo run
 ```
+
+## CI / GitHub Packages
+
+Pushes to `main` or `v*` version tags trigger [.github/workflows/publish.yml](.github/workflows/publish.yml), which runs `cargo test --locked` and publishes a multi-architecture (`linux/amd64`, `linux/arm64`) Docker image to GitHub Container Registry (`ghcr.io/<owner>/<repo>`).
+

@@ -214,6 +214,13 @@ pub async fn start_authentication(
 ) -> AppResult<StartAuthenticationResponse> {
     let webauthn = build_webauthn(rp_id, origin, rp_name)?;
 
+    // An unauthenticated client can call this function, so drop expired rows on every call
+    // rather than waiting for the periodic cleanup.
+    sqlx::query("DELETE FROM webauthn_challenges WHERE expires_at <= ?")
+        .bind(Utc::now().to_rfc3339())
+        .execute(pool)
+        .await?;
+
     let (rcr, disc_state) = webauthn
         .start_discoverable_authentication()
         .map_err(|e| AppError::BadRequest(format!("failed to start passkey login: {e}")))?;

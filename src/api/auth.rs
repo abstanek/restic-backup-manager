@@ -42,6 +42,13 @@ const LOGIN_FAILURES_PER_IP: Limit = Limit {
     window: Duration::from_secs(15 * 60),
 };
 
+/// Passkey sign-in ceremonies that one client address can start. Each start stores a
+/// challenge row until it expires.
+const PASSKEY_STARTS_PER_IP: Limit = Limit {
+    max: 30,
+    window: Duration::from_secs(60),
+};
+
 #[derive(Deserialize)]
 pub struct LoginPasswordRequest {
     pub username: String,
@@ -267,8 +274,18 @@ pub async fn passkey_register_finish(
 
 pub async fn passkey_login_start(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
 ) -> AppResult<Json<StartAuthenticationResponse>> {
     let (rp_id, origin) = webauthn_rp(&state.config)?;
+
+    if let Some(key) = client_ip.map(|ip| format!("passkey-start-ip:{ip}")) {
+        if let Err(wait) = state.limiter.check(&key, PASSKEY_STARTS_PER_IP) {
+            return Err(AppError::TooManyRequests {
+                retry_after_secs: wait.as_secs().max(1),
+            });
+        }
+        state.limiter.record(&key, PASSKEY_STARTS_PER_IP);
+    }
     let resp = webauthn::start_authentication(
         &state.pool,
         rp_id,

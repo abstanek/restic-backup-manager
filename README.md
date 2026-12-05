@@ -75,7 +75,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 
 ## Login rate limit
 
-The server rejects password logins with status 429 after 5 failed attempts for one username, or 20 failed attempts from one client address, within 15 minutes. A successful login resets the count for that username. The counts are held in memory, so a restart clears them.
+The server rejects password logins with status 429 after 5 failed attempts for one username, or 20 failed attempts from one client address, within 15 minutes. A successful login resets the count for that username. One client address can start 30 passkey sign-ins per minute. The counts are held in memory, so a restart clears them.
 
 Behind a reverse proxy, every request comes from the proxy's address. Set `TRUST_PROXY_HEADERS=true` so that the per-address limit applies to each client separately.
 

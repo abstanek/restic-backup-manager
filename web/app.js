@@ -1753,6 +1753,7 @@ function openCreateUserModal() {
       <label class="field"><span>Username *</span><input type="text" id="new-user-name" required /></label>
       <label class="field"><span>Password (min 8 chars) *</span><input type="password" id="new-user-pw" required minlength="8" /></label>
       <label class="checkbox-label"><input type="checkbox" id="new-user-admin" /><span>Administrator privileges</span></label>
+      <label class="field"><span>Your current password (required to create an administrator)</span><input type="password" id="new-user-current-pw" autocomplete="current-password" /></label>
     </div>`;
   const footer = `
     <button class="btn btn-ghost" data-action="closeModal">Cancel</button>
@@ -1767,6 +1768,7 @@ function openCreateUserModal() {
           username: document.getElementById("new-user-name").value.trim(),
           password: document.getElementById("new-user-pw").value,
           is_admin: document.getElementById("new-user-admin").checked,
+          current_password: document.getElementById("new-user-current-pw").value || null,
         },
       });
       toast("User created", "success");
@@ -1781,9 +1783,14 @@ function openCreateUserModal() {
 const adminResetPassword = async (id, username) => {
   const pw = prompt(`Enter new password for "${username}" (min 8 characters):`);
   if (!pw) return;
+  const currentPw = prompt("Enter your own current password to confirm:");
+  if (!currentPw) return;
   try {
-    await api(`/users/${id}/password`, { method: "POST", body: { new_password: pw } });
-    toast(`Password reset for ${username}`, "success");
+    await api(`/users/${id}/password`, {
+      method: "POST",
+      body: { new_password: pw, current_password: currentPw },
+    });
+    toast(`Password reset for ${username}. Their sessions and passkeys were revoked.`, "success");
   } catch (err) {
     toast(err.message, "error");
   }

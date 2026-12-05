@@ -215,6 +215,20 @@ pub async fn delete_user_sessions(pool: &SqlitePool, user_id: &str) -> AppResult
     Ok(())
 }
 
+/// Deletes every session of `user_id` except the one that `keep_token` identifies.
+pub async fn delete_other_user_sessions(
+    pool: &SqlitePool,
+    user_id: &str,
+    keep_token: &str,
+) -> AppResult<()> {
+    sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash != ?")
+        .bind(user_id)
+        .bind(hash_session_token(keep_token))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 pub async fn cleanup_expired_auth_records(pool: &SqlitePool) -> AppResult<()> {
     let now = Utc::now().to_rfc3339();
     sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")

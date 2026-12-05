@@ -4,7 +4,8 @@ use crate::{
         build_session_cookie, webauthn_rp,
     },
     auth::{
-        SESSION_COOKIE_NAME, create_session, delete_session_by_token, delete_user_sessions,
+        SESSION_COOKIE_NAME, create_session, delete_other_user_sessions, delete_session_by_token,
+        delete_user_sessions,
         hash_password,
         throttle::Limit,
         verify_password, verify_password_or_dummy,
@@ -138,9 +139,24 @@ pub struct ChangePasswordRequest {
     pub new_password: String,
 }
 
+/// Returns `Forbidden` unless `password` is the current password of `user`.
+///
+/// Sensitive account operations call this function so that a hijacked session alone cannot
+/// perform them. The status is 403, not 401, because the session itself is still valid.
+async fn require_current_password(user: &UserRow, password: &str) -> AppResult<()> {
+    if verify_password(password, &user.password_hash).await? {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(
+            "current password is incorrect".to_string(),
+        ))
+    }
+}
+
 pub async fn change_password(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
+    jar: CookieJar,
     Json(req): Json<ChangePasswordRequest>,
 ) -> AppResult<Json<serde_json::Value>> {
     if req.new_password.len() < 8 {
@@ -148,11 +164,7 @@ pub async fn change_password(
             "new password must be at least 8 characters".to_string(),
         ));
     }
-    if !verify_password(&req.current_password, &user.password_hash).await? {
-        return Err(AppError::Unauthorized(
-            "current password is incorrect".to_string(),
-        ));
-    }
+    require_current_password(&user, &req.current_password).await?;
 
     let new_hash = hash_password(&req.new_password).await?;
     let now = Utc::now().to_rfc3339();
@@ -162,6 +174,10 @@ pub async fn change_password(
         .bind(&user.id)
         .execute(&state.pool)
         .await?;
+
+    if let Some(cookie) = jar.get(SESSION_COOKIE_NAME) {
+        delete_other_user_sessions(&state.pool, &user.id, cookie.value()).await?;
+    }
 
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -304,10 +320,12 @@ pub struct CreateUserRequest {
     pub password: String,
     #[serde(default)]
     pub is_admin: bool,
+    /// The caller's own password. Required if `is_admin` is true.
+    pub current_password: Option<String>,
 }
 
 pub async fn create_user(
-    _admin: AdminUser,
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     Json(req): Json<CreateUserRequest>,
 ) -> AppResult<Json<UserRow>> {
@@ -321,6 +339,10 @@ pub async fn create_user(
         return Err(AppError::BadRequest(
             "password must be at least 8 characters".to_string(),
         ));
+    }
+    if req.is_admin {
+        let current = req.current_password.as_deref().unwrap_or_default();
+        require_current_password(&admin, current).await?;
     }
 
     let id = Uuid::new_v4().to_string();
@@ -370,10 +392,13 @@ pub async fn delete_user(
 #[derive(Deserialize)]
 pub struct AdminResetPasswordRequest {
     pub new_password: String,
+    /// The caller's own password.
+    pub current_password: String,
 }
 
+/// Sets a new password for a user and revokes that user's sessions and passkeys.
 pub async fn admin_reset_password(
-    _admin: AdminUser,
+    AdminUser(admin): AdminUser,
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(req): Json<AdminResetPasswordRequest>,
@@ -383,6 +408,8 @@ pub async fn admin_reset_password(
             "password must be at least 8 characters".to_string(),
         ));
     }
+    require_current_password(&admin, &req.current_password).await?;
+
     let hash = hash_password(&req.new_password).await?;
     let now = Utc::now().to_rfc3339();
     let res = sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
@@ -395,5 +422,9 @@ pub async fn admin_reset_password(
         return Err(AppError::NotFound("user not found".to_string()));
     }
     delete_user_sessions(&state.pool, &id).await?;
+    sqlx::query("DELETE FROM passkeys WHERE user_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

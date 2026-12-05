@@ -14,7 +14,7 @@ use crate::{
 use axum::{
     Json, Router,
     extract::{FromRequestParts, Query, State},
-    http::{HeaderMap, StatusCode, Uri, header, request::Parts},
+    http::{HeaderMap, HeaderValue, StatusCode, Uri, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -28,7 +28,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tower_http::trace::TraceLayer;
+use tower_http::{set_header::SetResponseHeaderLayer, trace::TraceLayer};
 
 #[derive(Embed)]
 #[folder = "web/"]
@@ -133,6 +133,13 @@ pub fn resolve_webauthn_rp_and_origin(
     Ok((rp_id, origin))
 }
 
+/// Defence in depth against script injection: the UI loads scripts only from its own origin
+/// and uses no inline scripts or inline event handlers. `style-src` allows `'unsafe-inline'`
+/// because the UI renders `style` attributes.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; \
+    form-action 'self'; frame-ancestors 'none'";
+
 pub fn build_router(state: AppState) -> Router {
     let api = Router::new()
         // Health
@@ -194,6 +201,10 @@ pub fn build_router(state: AppState) -> Router {
     Router::new()
         .nest("/api", api)
         .fallback(serve_static)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -260,6 +260,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rejects_a_short_admin_password() {
+        let pool = init_pool("sqlite::memory:").await.unwrap();
+        let config = AppConfig {
+            admin_password: Some("elevenchars".into()),
+            ..AppConfig::from_env()
+        };
+        assert!(ensure_admin_user(&pool, &config).await.is_err());
+
+        let config = AppConfig {
+            admin_password: Some("twelve-chars".into()),
+            ..config
+        };
+        ensure_admin_user(&pool, &config).await.unwrap();
+        let admin: UserRow = sqlx::query_as("SELECT * FROM users")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!admin.must_change_password);
+    }
+
+    #[tokio::test]
+    async fn dummy_verification_never_succeeds() {
+        assert!(!verify_password_or_dummy("anything", None).await.unwrap());
+        let hash = hash_password("right-password").await.unwrap();
+        assert!(verify_password_or_dummy("right-password", Some(&hash)).await.unwrap());
+        assert!(!verify_password_or_dummy("wrong-password", Some(&hash)).await.unwrap());
+    }
+
+    #[tokio::test]
     async fn first_start_admin_bootstrap_is_idempotent() {
         let pool = init_pool("sqlite::memory:").await.unwrap();
         let config = AppConfig::from_env();
@@ -277,6 +306,7 @@ mod tests {
             .await
             .unwrap();
         assert!(admin.is_admin);
+        assert!(admin.must_change_password);
         assert!(verify_password_sync(&pw1, &admin.password_hash));
 
         // Session roundtrip

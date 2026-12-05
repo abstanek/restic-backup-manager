@@ -73,3 +73,56 @@ fn expire(times: &mut VecDeque<Instant>, now: Instant, window: Duration) {
         times.pop_front();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMIT: Limit = Limit {
+        max: 3,
+        window: Duration::from_secs(60),
+    };
+
+    #[test]
+    fn blocks_a_key_at_the_limit_and_reports_the_wait() {
+        let limiter = AttemptLimiter::default();
+        for _ in 0..3 {
+            assert!(limiter.check("a", LIMIT).is_ok());
+            limiter.record("a", LIMIT);
+        }
+        let wait = limiter.check("a", LIMIT).unwrap_err();
+        assert!(wait <= LIMIT.window && wait > Duration::from_secs(58));
+        assert!(limiter.check("b", LIMIT).is_ok());
+
+        limiter.clear("a");
+        assert!(limiter.check("a", LIMIT).is_ok());
+    }
+
+    #[test]
+    fn forgets_events_older_than_the_window() {
+        let limiter = AttemptLimiter::default();
+        let short = Limit {
+            max: 1,
+            window: Duration::from_millis(20),
+        };
+        limiter.record("a", short);
+        assert!(limiter.check("a", short).is_err());
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(limiter.check("a", short).is_ok());
+    }
+
+    #[test]
+    fn stops_tracking_new_keys_when_full() {
+        let limiter = AttemptLimiter::default();
+        let one = Limit {
+            max: 1,
+            window: Duration::from_secs(60),
+        };
+        for i in 0..MAX_KEYS {
+            limiter.record(&i.to_string(), one);
+        }
+        limiter.record("overflow", one);
+        assert!(limiter.check("overflow", one).is_ok());
+        assert!(limiter.check("0", one).is_err());
+    }
+}

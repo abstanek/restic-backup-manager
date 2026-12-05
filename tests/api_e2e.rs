@@ -1,4 +1,5 @@
 use axum::{
+    Router,
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
@@ -111,23 +112,14 @@ fn extract_cookie(resp: &axum::response::Response) -> String {
         .to_string()
 }
 
-#[tokio::test]
-async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
-    let tmp = std::env::temp_dir().join(format!("rbm-e2e-{}", uuid::Uuid::new_v4()));
-    let sources_dir = tmp.join("sources");
-    let docs_dir = sources_dir.join("docs");
-    std::fs::create_dir_all(&docs_dir).unwrap();
-    std::fs::write(docs_dir.join("hello.txt"), "hello restic!").unwrap();
-
-    let fake_restic = create_fake_restic_script(&tmp);
-
-    let config = AppConfig {
+fn test_config(tmp: &Path, restic_bin: &Path, sources_dir: &Path) -> AppConfig {
+    AppConfig {
         bind_addr: "127.0.0.1:0".into(),
         data_dir: tmp.join("data"),
         database_url: "sqlite::memory:".into(),
-        restic_bin: fake_restic.display().to_string(),
+        restic_bin: restic_bin.display().to_string(),
         restic_cache_dir: tmp.join("cache"),
-        backup_roots: vec![sources_dir.clone()],
+        backup_roots: vec![sources_dir.to_path_buf()],
         allow_unrestricted_paths: false,
         admin_username: "admin".into(),
         admin_password: None,
@@ -138,15 +130,18 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
         session_ttl_hours: 24,
         cookie_secure: false,
         scheduler_interval_secs: 60,
-    };
+    }
+}
 
+/// Builds the router over a fresh in-memory database.
+/// Returns the router and the generated admin password.
+async fn build_app(config: AppConfig) -> (Router, String) {
     let cipher = SecretCipher::from_key_bytes([9u8; 32]);
     let pool = init_pool("sqlite::memory:").await.unwrap();
     let initial_pw = ensure_admin_user(&pool, &config)
         .await
         .unwrap()
         .expect("expected generated first-start admin password");
-    assert_eq!(initial_pw.len(), 24);
 
     let runner = ResticRunner::new(config.restic_bin.clone(), config.restic_cache_dir.clone());
     let scheduler = Arc::new(Scheduler::new(pool.clone(), cipher.clone(), runner.clone(), 60));
@@ -159,6 +154,22 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
         runner,
         scheduler,
     });
+    (app, initial_pw)
+}
+
+#[tokio::test]
+async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
+    let tmp = std::env::temp_dir().join(format!("rbm-e2e-{}", uuid::Uuid::new_v4()));
+    let sources_dir = tmp.join("sources");
+    let docs_dir = sources_dir.join("docs");
+    std::fs::create_dir_all(&docs_dir).unwrap();
+    std::fs::write(docs_dir.join("hello.txt"), "hello restic!").unwrap();
+
+    let fake_restic = create_fake_restic_script(&tmp);
+
+    let config = test_config(&tmp, &fake_restic, &sources_dir);
+    let (app, initial_pw) = build_app(config).await;
+    assert_eq!(initial_pw.len(), 24);
 
     // 1. Health check is public; protected endpoint rejects unauthenticated requests
     let resp = app

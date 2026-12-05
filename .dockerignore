@@ -1,0 +1,10 @@
+/target
+/data
+/backups
+/restore
+.git
+.gitignore
+*.db
+*.db-shm
+*.db-wal
+.env

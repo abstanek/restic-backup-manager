@@ -1,0 +1,28 @@
+services:
+  restic-backup-manager:
+    build: .
+    container_name: restic-backup-manager
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Colon-separated root directories exposed in the UI path picker
+      BACKUP_ROOTS: "/sources"
+      # Optional: set explicitly when serving behind a reverse proxy with HTTPS for Passkeys
+      # WEBAUTHN_RP_ID: "backups.example.com"
+      # WEBAUTHN_RP_ORIGIN: "https://backups.example.com"
+      # COOKIE_SECURE: "true"
+      # Optional: override initial admin username (password is generated & printed to logs on first start)
+      # ADMIN_USERNAME: "admin"
+      TZ: "UTC"
+    volumes:
+      # Persistent SQLite database, secret encryption key, and restic cache
+      - ./data:/data
+      # Optional: local backup target repository directory
+      - ./backups:/backups
+      # Optional: destination directory for restoring snapshots
+      - ./restore:/restore
+      # Map the host directories you want to back up under /sources (read-only recommended)
+      # - /srv/photos:/sources/photos:ro
+      # - /srv/documents:/sources/documents:ro
+      # - /var/lib/app-data:/sources/app-data:ro

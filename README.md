@@ -1,0 +1,91 @@
+# Restic Backup Manager
+
+A self-hosted web frontend and cron scheduler for [restic](https://restic.net/), written in Rust and designed to run in a Docker container with host directories mounted in for backup.
+
+## Features
+
+- **Restic Repository Management**: Local paths, S3/MinIO, Backblaze B2, SFTP, REST servers, and Rclone backends. Repository passwords and backend credentials (e.g., `AWS_ACCESS_KEY_ID`, `B2_ACCOUNT_KEY`) are encrypted at rest in SQLite using AES-256-GCM. Supports `init`, connection testing, `stats`, `check` (metadata or `--read-data`), `prune`, and `unlock`.
+- **Scheduled Backups & Retention**: Built-in 5-field cron scheduler (plus `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly`) with next-run preview, overlap protection, manual runs, cancellation, full restic backup flags (tags, hostname override, `--exclude`, `--iexclude`, `--exclude-caches`, `--exclude-if-present`, `--exclude-larger-than`, `--one-file-system`, `--skip-if-unchanged`, compression, read concurrency, pack size, upload/download limits, extra args), and automatic post-backup `restic forget` retention policies (`--keep-last/hourly/daily/weekly/monthly/yearly/within`, `--group-by`, `--prune`).
+- **Mapped Container Path Picker**: Browse directories mapped under `BACKUP_ROOTS` (default `/sources`) directly from the web UI when configuring backup jobs.
+- **Snapshots & Content Explorer**: List snapshots with tag/host filters, browse snapshot directory trees with breadcrumbs and filtering, download individual files directly via `restic dump`, restore files/folders via `restic restore`, or forget snapshots.
+- **Authentication & Passkeys**:
+  - Username & password login using Argon2id password hashing and `HttpOnly` SQLite-backed session cookies.
+  - On first start, automatically creates the `admin` account with a cryptographically random 24-character password written to the server logs.
+  - Native WebAuthn/FIDO2 **Passkey** registration and passwordless sign-in (supports ES256, EdDSA, and RS256; discoverable and non-discoverable credentials).
+  - Multi-user admin management.
+
+## Quick Start (Docker Compose)
+
+1. Edit `docker-compose.yml` to mount the host paths you want to back up under `/sources` (read-only recommended):
+
+   ```yaml
+   volumes:
+     - ./data:/data
+     - ./backups:/backups
+     - /path/on/host/photos:/sources/photos:ro
+     - /path/on/host/documents:/sources/documents:ro
+   ```
+
+2. Build and start the container:
+
+   ```bash
+   docker compose up -d --build
+   ```
+
+3. Retrieve the randomly generated first-start `admin` password from the logs:
+
+   ```bash
+   docker compose logs restic-backup-manager
+   ```
+
+   Look for the startup banner:
+
+   ```text
+   ======================================================================
+   FIRST START: Initial admin account created!
+     Username: admin
+     Password: <random-24-char-password>
+   Please sign in and change this password or register a Passkey.
+   ======================================================================
+   ```
+
+4. Open `http://localhost:8080`, sign in, change your password or register a Passkey under **Security & Users**, add a repository, and configure your backup schedules.
+
+## Configuration (Environment Variables)
+
+| Variable | Default | Description |
+|---|---|---|
+| `BIND_ADDR` | `0.0.0.0:8080` | Listen address and port |
+| `DATA_DIR` | `./data` (`/data` in Docker) | Directory for SQLite DB, `secret.key`, and default restic cache |
+| `DATABASE_URL` | `sqlite://<DATA_DIR>/manager.db?mode=rwc` | SQLite connection string |
+| `RESTIC_BIN` | `restic` | Path to `restic` executable |
+| `RESTIC_CACHE_DIR` | `<DATA_DIR>/restic-cache` | Restic cache directory |
+| `BACKUP_ROOTS` | `/sources` (if present, else `/`) | Colon-separated root paths accessible in the UI path picker |
+| `ALLOW_UNRESTRICTED_PATHS` | `false` | Allow browsing outside `BACKUP_ROOTS` |
+| `ADMIN_USERNAME` | `admin` | Initial admin username created on first start |
+| `ADMIN_PASSWORD` | *(random)* | Optional fixed initial admin password (if unset, a random password is generated and logged) |
+| `APP_SECRET_KEY` | *(auto-generated)* | Optional 64-hex-char (32-byte) key for encrypting stored repository secrets |
+| `WEBAUTHN_RP_ID` | *(derived from Host/Origin)* | WebAuthn Relying Party ID (e.g. `backups.example.com`) |
+| `WEBAUTHN_RP_ORIGIN` | *(derived from Host/Origin)* | Expected WebAuthn origin (e.g. `https://backups.example.com`) |
+| `WEBAUTHN_RP_NAME` | `Restic Backup Manager` | Display name shown during Passkey registration |
+| `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS |
+| `SESSION_TTL_HOURS` | `168` (7 days) | Session lifetime in hours |
+| `SCHEDULER_INTERVAL_SECS` | `15` | How often the scheduler checks for due cron jobs |
+
+## Passkeys Behind a Reverse Proxy
+
+Browsers require either `localhost` or HTTPS for WebAuthn/Passkeys. When deploying behind Nginx, Caddy, or Traefik with TLS, set:
+
+```yaml
+environment:
+  WEBAUTHN_RP_ID: "backups.example.com"
+  WEBAUTHN_RP_ORIGIN: "https://backups.example.com"
+  COOKIE_SECURE: "true"
+```
+
+## Local Development
+
+```bash
+cargo test
+cargo run
+```

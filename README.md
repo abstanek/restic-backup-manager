@@ -68,7 +68,7 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
 | `WEBAUTHN_RP_ID` | *(unset, passkeys disabled)* | WebAuthn Relying Party ID, for example `backups.example.com`. Required for passkeys. |
 | `WEBAUTHN_RP_ORIGIN` | *(unset, passkeys disabled)* | Exact origin that users open in the browser, for example `https://backups.example.com`. Required for passkeys. |
 | `WEBAUTHN_RP_NAME` | `Restic Backup Manager` | Display name shown during Passkey registration |
-| `COOKIE_SECURE` | `false` | Set `true` when serving over HTTPS |
+| `COOKIE_SECURE` | `true` if `WEBAUTHN_RP_ORIGIN` starts with `https://`, else `false` | Marks the session cookie `Secure`. Set `true` when serving over HTTPS. |
 | `TRUST_PROXY_HEADERS` | `false` | Set `true` only behind a reverse proxy that sets `X-Forwarded-For`. The login rate limit then uses the last address in that header instead of the TCP peer address. |
 | `SESSION_TTL_HOURS` | `168` (7 days) | Session lifetime in hours |
 | `SCHEDULER_INTERVAL_SECS` | `15` | How often the scheduler checks for due cron jobs |

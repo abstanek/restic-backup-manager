@@ -58,9 +58,17 @@ impl AppConfig {
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
 
+        let webauthn_rp_origin = std::env::var("WEBAUTHN_RP_ORIGIN")
+            .ok()
+            .filter(|s| !s.is_empty());
+
         let cookie_secure = std::env::var("COOKIE_SECURE")
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
+            .unwrap_or_else(|_| {
+                webauthn_rp_origin
+                    .as_deref()
+                    .is_some_and(|o| o.starts_with("https://"))
+            });
 
         let trust_proxy_headers = std::env::var("TRUST_PROXY_HEADERS")
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
@@ -97,9 +105,7 @@ impl AppConfig {
             webauthn_rp_id: std::env::var("WEBAUTHN_RP_ID")
                 .ok()
                 .filter(|s| !s.is_empty()),
-            webauthn_rp_origin: std::env::var("WEBAUTHN_RP_ORIGIN")
-                .ok()
-                .filter(|s| !s.is_empty()),
+            webauthn_rp_origin,
             webauthn_rp_name: std::env::var("WEBAUTHN_RP_NAME")
                 .unwrap_or_else(|_| "Restic Backup Manager".to_string()),
             session_ttl_hours,

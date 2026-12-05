@@ -1,2 +1,117 @@
 <!doctype html>
-<html><body>Restic Backup Manager</body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Restic Backup Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- Auth Screen -->
+  <div id="login-screen" class="login-screen hidden">
+    <div class="login-card">
+      <div class="login-brand">
+        <div class="brand-icon">R</div>
+        <div>
+          <h1>Restic Backup Manager</h1>
+          <p class="muted">Scheduled backups, snapshot explorer &amp; repository control</p>
+        </div>
+      </div>
+
+      <form id="login-form" class="stack">
+        <label class="field">
+          <span>Username</span>
+          <input id="login-username" type="text" autocomplete="username webauthn" placeholder="admin" required />
+        </label>
+        <label class="field">
+          <span>Password</span>
+          <input id="login-password" type="password" autocomplete="current-password" placeholder="••••••••••••" required />
+        </label>
+        <div id="login-error" class="alert alert-error hidden"></div>
+        <button type="submit" class="btn btn-primary btn-block" id="login-submit-btn">Sign in with Password</button>
+      </form>
+
+      <div class="divider"><span>or</span></div>
+
+      <button type="button" class="btn btn-secondary btn-block" id="passkey-login-btn">
+        Sign in with Passkey
+      </button>
+
+      <p class="login-hint muted">
+        On first container start, the generated <code>admin</code> password is printed in the server logs.
+      </p>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="app-shell hidden">
+    <aside class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand-icon sm">R</div>
+        <div>
+          <div class="brand-title">Restic Manager</div>
+          <div class="brand-sub" id="sidebar-version">v0.1.0</div>
+        </div>
+      </div>
+
+      <nav class="nav-list">
+        <button class="nav-item active" data-view="dashboard">Dashboard</button>
+        <button class="nav-item" data-view="repositories">Repositories</button>
+        <button class="nav-item" data-view="jobs">Backup Jobs</button>
+        <button class="nav-item" data-view="snapshots">Snapshots &amp; Files</button>
+        <button class="nav-item" data-view="runs">Run History</button>
+        <button class="nav-item" data-view="settings">Security &amp; Users</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="user-badge">
+          <div class="user-avatar" id="user-avatar">A</div>
+          <div class="user-meta">
+            <div id="user-name" class="user-name">admin</div>
+            <div id="user-role" class="muted xs">Administrator</div>
+          </div>
+        </div>
+        <button class="btn btn-ghost btn-sm" id="logout-btn">Sign out</button>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <h2 id="view-title">Dashboard</h2>
+        <div class="topbar-actions" id="topbar-actions"></div>
+      </header>
+
+      <div id="view-container" class="view-container"></div>
+    </main>
+  </div>
+
+  <!-- Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal-dialog" id="modal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modal-title">Modal</h3>
+        <button type="button" class="btn-icon" id="modal-close-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Nested Picker Modal (e.g. Container Path Picker) -->
+  <div id="submodal-backdrop" class="modal-backdrop submodal hidden">
+    <div class="modal-dialog" id="submodal-dialog" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="submodal-title">Select Path</h3>
+        <button type="button" class="btn-icon" id="submodal-close-btn" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body" id="submodal-body"></div>
+      <div class="modal-footer" id="submodal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

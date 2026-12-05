@@ -129,6 +129,7 @@ fn test_config(tmp: &Path, restic_bin: &Path, sources_dir: &Path) -> AppConfig {
         webauthn_rp_name: "Restic Backup Manager".into(),
         session_ttl_hours: 24,
         cookie_secure: false,
+        trust_proxy_headers: false,
         scheduler_interval_secs: 60,
     }
 }
@@ -153,6 +154,7 @@ async fn build_app(config: AppConfig) -> (Router, String) {
         cipher,
         runner,
         scheduler,
+        limiter: Arc::default(),
     });
     (app, initial_pw)
 }

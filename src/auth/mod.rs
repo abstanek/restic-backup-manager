@@ -1,3 +1,4 @@
+pub mod throttle;
 pub mod webauthn;
 
 use crate::{config::AppConfig, db::UserRow, error::{AppError, AppResult}};

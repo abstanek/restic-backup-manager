@@ -1,11 +1,13 @@
 use crate::{
     api::{
-        AdminUser, AppState, AuthUser, build_clear_session_cookie, build_session_cookie,
-        webauthn_rp,
+        AdminUser, AppState, AuthUser, ClientIp, build_clear_session_cookie,
+        build_session_cookie, webauthn_rp,
     },
     auth::{
         SESSION_COOKIE_NAME, create_session, delete_session_by_token, delete_user_sessions,
-        hash_password, verify_password,
+        hash_password,
+        throttle::Limit,
+        verify_password,
         webauthn::{
             self, FinishAuthenticationRequest, FinishRegistrationRequest,
             StartAuthenticationResponse, StartRegistrationResponse,
@@ -22,7 +24,22 @@ use axum::{
 use axum_extra::extract::CookieJar;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 use uuid::Uuid;
+
+const MAX_USERNAME_LEN: usize = 64;
+
+/// Failed password logins allowed per username.
+const LOGIN_FAILURES_PER_USER: Limit = Limit {
+    max: 5,
+    window: Duration::from_secs(15 * 60),
+};
+
+/// Failed password logins allowed per client address.
+const LOGIN_FAILURES_PER_IP: Limit = Limit {
+    max: 20,
+    window: Duration::from_secs(15 * 60),
+};
 
 #[derive(Deserialize)]
 pub struct LoginPasswordRequest {
@@ -37,6 +54,7 @@ pub struct AuthResponse {
 
 pub async fn login_password(
     State(state): State<AppState>,
+    ClientIp(client_ip): ClientIp,
     headers: HeaderMap,
     jar: CookieJar,
     Json(req): Json<LoginPasswordRequest>,
@@ -47,19 +65,44 @@ pub async fn login_password(
             "username and password are required".to_string(),
         ));
     }
+    if username.len() > MAX_USERNAME_LEN {
+        return Err(AppError::Unauthorized("invalid username or password".to_string()));
+    }
+
+    // Failures count against the username and the client address, whether or not the user
+    // exists. The per-username limit holds against a client that rotates addresses.
+    let user_key = format!("login-user:{}", username.to_lowercase());
+    let ip_key = client_ip.map(|ip| format!("login-ip:{ip}"));
+    let limits = [
+        (Some(&user_key), LOGIN_FAILURES_PER_USER),
+        (ip_key.as_ref(), LOGIN_FAILURES_PER_IP),
+    ];
+    for (key, limit) in limits {
+        if let Some(wait) = key.and_then(|k| state.limiter.check(k, limit).err()) {
+            return Err(AppError::TooManyRequests {
+                retry_after_secs: wait.as_secs().max(1),
+            });
+        }
+    }
 
     let user: Option<UserRow> = sqlx::query_as("SELECT * FROM users WHERE username = ?")
         .bind(username)
         .fetch_optional(&state.pool)
         .await?;
 
-    let Some(user) = user else {
+    let verified = match &user {
+        Some(user) => verify_password(&req.password, &user.password_hash).await?,
+        None => false,
+    };
+    let Some(user) = user.filter(|_| verified) else {
+        for (key, limit) in limits {
+            if let Some(key) = key {
+                state.limiter.record(key, limit);
+            }
+        }
         return Err(AppError::Unauthorized("invalid username or password".to_string()));
     };
-
-    if !verify_password(&req.password, &user.password_hash).await? {
-        return Err(AppError::Unauthorized("invalid username or password".to_string()));
-    }
+    state.limiter.clear(&user_key);
 
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -279,7 +322,7 @@ pub async fn create_user(
     Json(req): Json<CreateUserRequest>,
 ) -> AppResult<Json<UserRow>> {
     let username = req.username.trim();
-    if username.len() < 2 || username.len() > 64 {
+    if username.len() < 2 || username.len() > MAX_USERNAME_LEN {
         return Err(AppError::BadRequest(
             "username must be between 2 and 64 characters".to_string(),
         ));

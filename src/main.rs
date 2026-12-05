@@ -8,7 +8,7 @@ use restic_backup_manager::{
     restic::ResticRunner,
     scheduler::Scheduler,
 };
-use std::sync::Arc;
+use std::{net::SocketAddr, sync::Arc};
 use tokio::net::TcpListener;
 use tracing_subscriber::{EnvFilter, fmt};
 
@@ -59,6 +59,7 @@ async fn main() -> anyhow::Result<()> {
         cipher,
         runner,
         scheduler,
+        limiter: Arc::default(),
     };
 
     let app = build_router(state);
@@ -73,7 +74,10 @@ async fn main() -> anyhow::Result<()> {
         "Restic Backup Manager listening"
     );
 
-    axum::serve(listener, app)
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
         .with_graceful_shutdown(shutdown_signal())
         .await
         .context("HTTP server error")?;

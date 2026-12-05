@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    http::StatusCode,
+    http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
@@ -24,6 +24,9 @@ pub enum AppError {
 
     #[error("not configured: {0}")]
     NotConfigured(String),
+
+    #[error("too many requests: retry after {retry_after_secs} s")]
+    TooManyRequests { retry_after_secs: u64 },
 
     #[error("restic error: {0}")]
     Restic(String),
@@ -51,6 +54,14 @@ impl IntoResponse for AppError {
             AppError::Conflict(m) => (StatusCode::CONFLICT, "conflict", m.clone()),
             AppError::NotConfigured(m) => {
                 (StatusCode::NOT_IMPLEMENTED, "not_configured", m.clone())
+            }
+            AppError::TooManyRequests { retry_after_secs } => {
+                let body = ErrorBody {
+                    error: format!("Too many attempts. Try again in {retry_after_secs} seconds."),
+                    code: "too_many_requests",
+                };
+                let retry_after = [(header::RETRY_AFTER, retry_after_secs.to_string())];
+                return (StatusCode::TOO_MANY_REQUESTS, retry_after, Json(body)).into_response();
             }
             AppError::Restic(m) => (StatusCode::BAD_GATEWAY, "restic_error", m.clone()),
             AppError::Database(e) => {

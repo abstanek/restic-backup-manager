@@ -3,7 +3,7 @@ pub mod jobs;
 pub mod repos;
 
 use crate::{
-    auth::{SESSION_COOKIE_NAME, get_user_by_session_token},
+    auth::{SESSION_COOKIE_NAME, get_user_by_session_token, throttle::AttemptLimiter},
     config::AppConfig,
     crypto::SecretCipher,
     db::UserRow,
@@ -13,7 +13,7 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{FromRequestParts, Query, State},
+    extract::{ConnectInfo, FromRequestParts, Query, State},
     http::{HeaderValue, StatusCode, Uri, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -25,6 +25,8 @@ use rust_embed::Embed;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::{
+    convert::Infallible,
+    net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -41,6 +43,7 @@ pub struct AppState {
     pub cipher: SecretCipher,
     pub runner: ResticRunner,
     pub scheduler: Arc<Scheduler>,
+    pub limiter: Arc<AttemptLimiter>,
 }
 
 pub struct AuthUser(pub UserRow);
@@ -73,6 +76,33 @@ impl FromRequestParts<AppState> for AdminUser {
             return Err(AppError::Forbidden("administrator privileges required".to_string()));
         }
         Ok(AdminUser(user))
+    }
+}
+
+/// The address of the client, used as a rate-limit key.
+///
+/// By default this is the TCP peer address. If `TRUST_PROXY_HEADERS` is set, it is the last
+/// entry of `X-Forwarded-For`, which is the address the nearest proxy saw. The value is `None`
+/// if the server cannot determine an address.
+pub struct ClientIp(pub Option<IpAddr>);
+
+impl FromRequestParts<AppState> for ClientIp {
+    type Rejection = Infallible;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let forwarded = state
+            .config
+            .trust_proxy_headers
+            .then(|| parts.headers.get("x-forwarded-for"))
+            .flatten()
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse().ok());
+        let peer = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|info| info.0.ip());
+        Ok(ClientIp(forwarded.or(peer)))
     }
 }
 

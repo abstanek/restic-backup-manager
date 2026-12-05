@@ -18,6 +18,7 @@ pub struct AppConfig {
     pub webauthn_rp_name: String,
     pub session_ttl_hours: i64,
     pub cookie_secure: bool,
+    pub trust_proxy_headers: bool,
     pub scheduler_interval_secs: u64,
 }
 
@@ -61,6 +62,10 @@ impl AppConfig {
             .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
 
+        let trust_proxy_headers = std::env::var("TRUST_PROXY_HEADERS")
+            .map(|v| matches!(v.to_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false);
+
         let session_ttl_hours = std::env::var("SESSION_TTL_HOURS")
             .ok()
             .and_then(|v| v.parse::<i64>().ok())
@@ -99,6 +104,7 @@ impl AppConfig {
                 .unwrap_or_else(|_| "Restic Backup Manager".to_string()),
             session_ttl_hours,
             cookie_secure,
+            trust_proxy_headers,
             scheduler_interval_secs,
         }
     }

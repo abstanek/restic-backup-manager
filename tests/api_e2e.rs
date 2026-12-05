@@ -1,6 +1,7 @@
 use axum::{
     Router,
     body::Body,
+    extract::ConnectInfo,
     http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
@@ -13,7 +14,9 @@ use restic_backup_manager::{
     restic::ResticRunner,
     scheduler::Scheduler,
 };
+use sqlx::SqlitePool;
 use std::{
+    net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
@@ -78,6 +81,10 @@ case "$CMD" in
     exit 0
     ;;
   dump)
+    if [ "$2" = "/missing" ]; then
+      echo "Fatal: path not found in snapshot" >&2
+      exit 1
+    fi
     printf "hello restic!"
     exit 0
     ;;
@@ -138,6 +145,12 @@ fn test_config(tmp: &Path, restic_bin: &Path, sources_dir: &Path) -> AppConfig {
 /// Builds the router over a fresh in-memory database.
 /// Returns the router and the generated admin password.
 async fn build_app(config: AppConfig) -> (Router, String) {
+    let (app, initial_pw, _) = build_app_with_pool(config).await;
+    (app, initial_pw)
+}
+
+/// Like `build_app`, and also returns the database pool.
+async fn build_app_with_pool(config: AppConfig) -> (Router, String, SqlitePool) {
     let cipher = SecretCipher::from_key_bytes([9u8; 32]);
     let pool = init_pool("sqlite::memory:").await.unwrap();
     let initial_pw = ensure_admin_user(&pool, &config)
@@ -150,14 +163,53 @@ async fn build_app(config: AppConfig) -> (Router, String) {
     scheduler.initialize().await.unwrap();
 
     let app = build_router(AppState {
-        pool,
+        pool: pool.clone(),
         config: Arc::new(config),
         cipher,
         runner,
         scheduler,
         limiter: Arc::default(),
     });
-    (app, initial_pw)
+    (app, initial_pw, pool)
+}
+
+/// Sends a JSON POST and returns the response.
+async fn post_json(
+    app: &Router,
+    uri: &str,
+    cookie: Option<&str>,
+    body: serde_json::Value,
+) -> axum::response::Response {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri(uri)
+        .header(header::CONTENT_TYPE, "application/json");
+    if let Some(cookie) = cookie {
+        req = req.header(header::COOKIE, cookie);
+    }
+    app.clone()
+        .oneshot(req.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap()
+}
+
+async fn login(app: &Router, username: &str, password: &str) -> axum::response::Response {
+    let body = serde_json::json!({ "username": username, "password": password });
+    post_json(app, "/api/auth/login", None, body).await
+}
+
+async fn status_of_me(app: &Router, cookie: &str) -> StatusCode {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/auth/me")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
 }
 
 #[tokio::test]
@@ -511,6 +563,26 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
     let dumped = resp.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&dumped[..], b"hello restic!");
 
+    // A dump that fails before it writes output is an error, not an empty download
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/repositories/{repo_id}/snapshots/{snap_id}/dump?path=/missing"
+                ))
+                .header(header::COOKIE, &passkey_cookie)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        read_json(resp).await["error"],
+        "Fatal: path not found in snapshot"
+    );
+
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
@@ -673,4 +745,306 @@ fn webauthn_config_requires_both_variables() {
         ..bare_config()
     };
     assert!(origin_only.webauthn_rp().is_err());
+}
+
+#[tokio::test]
+async fn login_is_throttled_per_username() {
+    let (app, initial_pw) = build_app(bare_config()).await;
+
+    for _ in 0..5 {
+        let resp = login(&app, "Admin", "wrong-password").await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // The limit applies even to the correct password, and ignores username case
+    let resp = login(&app, "admin", &initial_pw).await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = resp.headers()[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=15 * 60).contains(&retry_after));
+    assert_eq!(read_json(resp).await["code"], "too_many_requests");
+
+    // An unknown username is throttled the same way, so the limit is not a user oracle
+    for _ in 0..5 {
+        let resp = login(&app, "nobody", "wrong-password").await;
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+    let resp = login(&app, "nobody", "wrong-password").await;
+    assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn successful_login_resets_the_username_count() {
+    let (app, initial_pw) = build_app(bare_config()).await;
+
+    for _ in 0..2 {
+        for _ in 0..4 {
+            let resp = login(&app, "admin", "wrong-password").await;
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+        let resp = login(&app, "admin", &initial_pw).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+}
+
+async fn passkey_start_from(
+    app: &Router,
+    peer: &str,
+    forwarded_for: Option<&str>,
+) -> StatusCode {
+    let mut req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/auth/passkey/login/start");
+    if let Some(value) = forwarded_for {
+        req = req.header("x-forwarded-for", value);
+    }
+    let mut req = req.body(Body::empty()).unwrap();
+    let peer: SocketAddr = format!("{peer}:40000").parse().unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    app.clone().oneshot(req).await.unwrap().status()
+}
+
+#[tokio::test]
+async fn passkey_starts_are_limited_per_peer_address() {
+    let (app, _) = build_app(bare_config()).await;
+
+    for i in 0..30 {
+        // A client cannot evade the limit with X-Forwarded-For unless the server trusts it
+        let spoofed = format!("10.9.9.{i}");
+        let status = passkey_start_from(&app, "10.0.0.1", Some(&spoofed)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let status = passkey_start_from(&app, "10.0.0.1", Some("10.9.9.99")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    let status = passkey_start_from(&app, "10.0.0.2", None).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn trusted_proxy_header_supplies_the_client_address() {
+    let config = AppConfig {
+        trust_proxy_headers: true,
+        ..bare_config()
+    };
+    let (app, _) = build_app(config).await;
+
+    // The last entry is the address the proxy saw. Earlier entries come from the client.
+    for i in 0..30 {
+        let header = format!("10.9.9.{i}, 192.0.2.7");
+        let status = passkey_start_from(&app, "10.0.0.1", Some(&header)).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let status = passkey_start_from(&app, "10.0.0.1", Some("192.0.2.7")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+
+    let status = passkey_start_from(&app, "10.0.0.1", Some("192.0.2.8")).await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+async fn logout_with(app: &Router, headers: &[(&str, &str)]) -> StatusCode {
+    let mut req = Request::builder().method(Method::POST).uri("/api/auth/logout");
+    for (name, value) in headers {
+        req = req.header(*name, *value);
+    }
+    app.clone()
+        .oneshot(req.body(Body::empty()).unwrap())
+        .await
+        .unwrap()
+        .status()
+}
+
+#[tokio::test]
+async fn cross_origin_writes_are_rejected() {
+    let config = AppConfig {
+        webauthn_rp_origin: Some("https://backups.example.com".into()),
+        webauthn_rp_id: Some("backups.example.com".into()),
+        ..bare_config()
+    };
+    let (app, _) = build_app(config).await;
+    let ok = StatusCode::OK;
+    let forbidden = StatusCode::FORBIDDEN;
+
+    // Sec-Fetch-Site decides when present
+    assert_eq!(logout_with(&app, &[("sec-fetch-site", "same-origin")]).await, ok);
+    assert_eq!(logout_with(&app, &[("sec-fetch-site", "none")]).await, ok);
+    assert_eq!(logout_with(&app, &[("sec-fetch-site", "same-site")]).await, forbidden);
+    assert_eq!(logout_with(&app, &[("sec-fetch-site", "cross-site")]).await, forbidden);
+    let spoofed_origin = [
+        ("sec-fetch-site", "same-site"),
+        ("origin", "https://backups.example.com"),
+    ];
+    assert_eq!(logout_with(&app, &spoofed_origin).await, forbidden);
+
+    // Without it, Origin must equal the configured origin or match Host
+    assert_eq!(
+        logout_with(&app, &[("origin", "https://backups.example.com")]).await,
+        ok
+    );
+    let same_host = [("origin", "http://192.168.1.5:8080"), ("host", "192.168.1.5:8080")];
+    assert_eq!(logout_with(&app, &same_host).await, ok);
+    let other_port = [("origin", "http://192.168.1.5:9000"), ("host", "192.168.1.5:8080")];
+    assert_eq!(logout_with(&app, &other_port).await, forbidden);
+
+    // A client that is not a browser sends neither header
+    assert_eq!(logout_with(&app, &[]).await, ok);
+
+    // Reads are never rejected
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/health")
+                .header("sec-fetch-site", "cross-site")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), ok);
+}
+
+#[tokio::test]
+async fn password_change_revokes_other_sessions_and_clears_the_change_flag() {
+    let (app, initial_pw) = build_app(bare_config()).await;
+
+    let resp = login(&app, "admin", &initial_pw).await;
+    let current = extract_cookie(&resp);
+    assert_eq!(read_json(resp).await["user"]["must_change_password"], true);
+    let other = extract_cookie(&login(&app, "admin", &initial_pw).await);
+
+    // A wrong current password is 403, which the UI does not treat as an expired session
+    let body = serde_json::json!({ "current_password": "wrong", "new_password": "new-password-1" });
+    let resp = post_json(&app, "/api/auth/password", Some(&current), body).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(status_of_me(&app, &other).await, StatusCode::OK);
+
+    let body = serde_json::json!({ "current_password": initial_pw, "new_password": "new-password-1" });
+    let resp = post_json(&app, "/api/auth/password", Some(&current), body).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    assert_eq!(status_of_me(&app, &current).await, StatusCode::OK);
+    assert_eq!(status_of_me(&app, &other).await, StatusCode::UNAUTHORIZED);
+
+    let resp = login(&app, "admin", "new-password-1").await;
+    assert_eq!(read_json(resp).await["user"]["must_change_password"], false);
+}
+
+#[tokio::test]
+async fn admin_operations_require_the_current_password() {
+    let (app, initial_pw, pool) = build_app_with_pool(bare_config()).await;
+    let admin = extract_cookie(&login(&app, "admin", &initial_pw).await);
+
+    // Creating an administrator needs the caller's password; a plain user does not
+    let new_admin = serde_json::json!({ "username": "eve", "password": "password-1", "is_admin": true });
+    let resp = post_json(&app, "/api/users", Some(&admin), new_admin.clone()).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let mut with_wrong = new_admin.clone();
+    with_wrong["current_password"] = "wrong".into();
+    let resp = post_json(&app, "/api/users", Some(&admin), with_wrong).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    let mut with_right = new_admin;
+    with_right["current_password"] = initial_pw.clone().into();
+    let resp = post_json(&app, "/api/users", Some(&admin), with_right).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let plain = serde_json::json!({ "username": "bob", "password": "password-1" });
+    let resp = post_json(&app, "/api/users", Some(&admin), plain).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bob_id = read_json(resp).await["id"].as_str().unwrap().to_string();
+
+    // Give bob a session and a passkey row
+    let bob = extract_cookie(&login(&app, "bob", "password-1").await);
+    sqlx::query(
+        "INSERT INTO passkeys (id, user_id, credential_id, name, passkey_json, created_at)
+         VALUES ('pk1', ?, x'01', 'key', '{}', '2026-01-01T00:00:00+00:00')",
+    )
+    .bind(&bob_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let uri = format!("/api/users/{bob_id}/password");
+    let body = serde_json::json!({ "new_password": "password-2", "current_password": "wrong" });
+    let resp = post_json(&app, &uri, Some(&admin), body).await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(status_of_me(&app, &bob).await, StatusCode::OK);
+
+    let body = serde_json::json!({ "new_password": "password-2", "current_password": initial_pw });
+    let resp = post_json(&app, &uri, Some(&admin), body).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    // The reset revokes bob's sessions and passkeys
+    assert_eq!(status_of_me(&app, &bob).await, StatusCode::UNAUTHORIZED);
+    let (passkeys,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM passkeys WHERE user_id = ?")
+        .bind(&bob_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(passkeys, 0);
+    assert_eq!(login(&app, "bob", "password-2").await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn path_browser_is_empty_without_backup_roots() {
+    let config = AppConfig {
+        backup_roots: Vec::new(),
+        ..bare_config()
+    };
+    let (app, initial_pw) = build_app(config).await;
+    let cookie = extract_cookie(&login(&app, "admin", &initial_pw).await);
+
+    for (uri, expected) in [
+        ("/api/fs/browse", StatusCode::OK),
+        ("/api/fs/browse?path=/", StatusCode::FORBIDDEN),
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), expected, "{uri}");
+        if expected == StatusCode::OK {
+            assert_eq!(read_json(resp).await["entries"], serde_json::json!([]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn passkey_challenge_cannot_be_reused() {
+    let (app, _) = build_app(bare_config()).await;
+
+    let resp = passkey_login_start(&app).await;
+    let state_id = read_json(resp).await["stateId"].as_str().unwrap().to_string();
+    let bogus = serde_json::json!({
+        "stateId": state_id,
+        "credential": {
+            "id": "AQ", "rawId": "AQ", "type": "public-key",
+            "response": { "authenticatorData": "AQ", "clientDataJSON": "AQ", "signature": "AQ", "userHandle": null },
+        },
+    });
+
+    // The first attempt consumes the challenge even though verification fails
+    let resp = post_json(&app, "/api/auth/passkey/login/finish", None, bogus.clone()).await;
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    assert_ne!(
+        read_json(resp).await["error"],
+        "invalid or already used WebAuthn challenge"
+    );
+    let resp = post_json(&app, "/api/auth/passkey/login/finish", None, bogus).await;
+    assert_eq!(
+        read_json(resp).await["error"],
+        "invalid or already used WebAuthn challenge"
+    );
 }

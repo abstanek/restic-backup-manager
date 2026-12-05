@@ -45,11 +45,11 @@ A self-hosted web frontend and cron scheduler for [restic](https://restic.net/),
    FIRST START: Initial admin account created!
      Username: admin
      Password: <random-24-char-password>
-   Please sign in and change this password or register a Passkey.
+   Sign in and change this password. The web UI asks for a new one.
    ======================================================================
    ```
 
-4. Open `http://localhost:8080`, sign in, change your password under **Security & Users**, add a repository, and configure your backup schedules.
+4. Open `http://localhost:8080` and sign in. The UI asks you to replace the generated password before you continue. Then add a repository, and configure your backup schedules.
 
 ## Configuration (Environment Variables)
 

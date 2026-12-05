@@ -118,12 +118,14 @@ pub async fn ensure_admin_user(pool: &SqlitePool, config: &AppConfig) -> AppResu
     let password_hash = hash_password(&password).await?;
 
     sqlx::query(
-        "INSERT INTO users (id, username, password_hash, is_admin, created_at, updated_at)
-         VALUES (?, ?, ?, 1, ?, ?)",
+        "INSERT INTO users
+         (id, username, password_hash, is_admin, must_change_password, created_at, updated_at)
+         VALUES (?, ?, ?, 1, ?, ?, ?)",
     )
     .bind(&id)
     .bind(&config.admin_username)
     .bind(&password_hash)
+    .bind(generated)
     .bind(&now)
     .bind(&now)
     .execute(pool)
@@ -134,7 +136,7 @@ pub async fn ensure_admin_user(pool: &SqlitePool, config: &AppConfig) -> AppResu
         tracing::warn!("FIRST START: Initial admin account created!");
         tracing::warn!("  Username: {}", config.admin_username);
         tracing::warn!("  Password: {}", password);
-        tracing::warn!("Please sign in and change this password or register a Passkey.");
+        tracing::warn!("Sign in and change this password. The web UI asks for a new one.");
         tracing::warn!("======================================================================");
     } else {
         tracing::info!(
@@ -185,7 +187,8 @@ pub async fn get_user_by_session_token(
     let now = Utc::now().to_rfc3339();
 
     let user: Option<UserRow> = sqlx::query_as(
-        "SELECT u.id, u.username, u.password_hash, u.is_admin, u.created_at, u.updated_at
+        "SELECT u.id, u.username, u.password_hash, u.is_admin, u.must_change_password,
+                u.created_at, u.updated_at
          FROM sessions s
          INNER JOIN users u ON u.id = s.user_id
          WHERE s.token_hash = ? AND s.expires_at > ?",

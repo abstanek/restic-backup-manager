@@ -175,10 +175,12 @@ pub async fn change_password(
 
     let new_hash = hash_password(&req.new_password).await?;
     let now = Utc::now().to_rfc3339();
-    sqlx::query("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?")
-        .bind(&new_hash)
-        .bind(&now)
-        .bind(&user.id)
+    sqlx::query(
+        "UPDATE users SET password_hash = ?, must_change_password = 0, updated_at = ? WHERE id = ?",
+    )
+    .bind(&new_hash)
+    .bind(&now)
+    .bind(&user.id)
         .execute(&state.pool)
         .await?;
 

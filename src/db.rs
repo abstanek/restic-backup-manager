@@ -36,6 +36,8 @@ pub struct UserRow {
     #[serde(skip_serializing)]
     pub password_hash: String,
     pub is_admin: bool,
+    /// True while the account still has a server-generated password that appears in the log.
+    pub must_change_password: bool,
     pub created_at: String,
     pub updated_at: String,
 }

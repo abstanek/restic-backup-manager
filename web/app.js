@@ -124,6 +124,7 @@ function openModal(title, bodyHtml, footerHtml = "") {
 }
 
 function closeModal() {
+  if (state.modalLocked) return;
   document.getElementById("modal-backdrop").classList.add("hidden");
 }
 
@@ -141,6 +142,8 @@ function closeSubModal() {
 // --- Auth Flow ---
 function showLogin() {
   state.user = null;
+  state.modalLocked = false;
+  closeModal();
   stopPolling();
   document.getElementById("app-shell").classList.add("hidden");
   document.getElementById("login-screen").classList.remove("hidden");
@@ -157,6 +160,49 @@ function showApp(user) {
   document.getElementById("user-role").textContent = user.is_admin ? "Administrator" : "User";
   navigate(state.currentView || "dashboard");
   startPolling();
+  if (user.must_change_password) openForcedPasswordChange();
+}
+
+// The server generated this account's password and wrote it to its log. Block the UI until
+// the user replaces it.
+function openForcedPasswordChange() {
+  const body = `
+    <form id="forced-pw-form" class="stack">
+      <div class="alert alert-info">
+        This account still uses the generated password from the server log. Set a new password to continue.
+      </div>
+      <label class="field"><span>Current password</span><input type="password" id="forced-cur-pw" required autocomplete="current-password" /></label>
+      <label class="field"><span>New password (min 8 chars)</span><input type="password" id="forced-new-pw" required minlength="8" autocomplete="new-password" /></label>
+    </form>`;
+  const footer = `
+    <button type="button" class="btn btn-ghost" id="forced-pw-logout-btn">Sign Out</button>
+    <button type="submit" form="forced-pw-form" class="btn btn-primary">Set New Password</button>`;
+  openModal("Change Your Password", body, footer);
+  state.modalLocked = true;
+
+  document.getElementById("forced-pw-logout-btn").onclick = () => {
+    state.modalLocked = false;
+    closeModal();
+    handleLogout();
+  };
+  document.getElementById("forced-pw-form").onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api("/auth/password", {
+        method: "POST",
+        body: {
+          current_password: document.getElementById("forced-cur-pw").value,
+          new_password: document.getElementById("forced-new-pw").value,
+        },
+      });
+      state.user.must_change_password = false;
+      state.modalLocked = false;
+      closeModal();
+      toast("Password updated successfully", "success");
+    } catch (err) {
+      toast(err.message, "error");
+    }
+  };
 }
 
 async function handlePasswordLogin(e) {

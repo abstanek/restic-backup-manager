@@ -13,8 +13,9 @@ use axum::{
 };
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, io::Cursor, path::PathBuf};
 use tokio::io::AsyncReadExt;
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 
 #[derive(Serialize)]
@@ -500,6 +501,8 @@ pub async fn ls_snapshot(
     }))
 }
 
+const DUMP_FIRST_CHUNK_LEN: usize = 64 * 1024;
+
 #[derive(Deserialize)]
 pub struct DumpSnapshotQuery {
     pub path: String,
@@ -525,31 +528,50 @@ pub async fn dump_snapshot_file(
         .stdout
         .take()
         .ok_or_else(|| AppError::Restic("failed to capture restic dump stdout".to_string()))?;
-    let mut stderr = child.stderr.take();
 
-    let mut data = Vec::new();
-    stdout
-        .read_to_end(&mut data)
+    // Drain stderr concurrently so that restic never blocks on a full pipe.
+    let stderr = child.stderr.take();
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        buf
+    });
+
+    // Read the first chunk before responding. If restic cannot open the snapshot or the
+    // file, it exits without writing to stdout, and the client gets an error instead of an
+    // empty download. A failure after the first chunk truncates the download.
+    let mut first = vec![0u8; DUMP_FIRST_CHUNK_LEN];
+    let len = stdout
+        .read(&mut first)
         .await
         .map_err(|e| AppError::Restic(format!("failed reading restic dump: {e}")))?;
+    first.truncate(len);
 
-    let mut err_buf = Vec::new();
-    if let Some(ref mut s) = stderr {
-        let _ = s.read_to_end(&mut err_buf).await;
+    if first.is_empty() {
+        let status = child
+            .wait()
+            .await
+            .map_err(|e| AppError::Restic(format!("failed waiting on restic dump: {e}")))?;
+        if !status.success() {
+            let err_buf = stderr_task.await.unwrap_or_default();
+            let msg = String::from_utf8_lossy(&err_buf).trim().to_string();
+            return Err(AppError::Restic(if msg.is_empty() {
+                format!("restic dump failed with exit status {status}")
+            } else {
+                msg
+            }));
+        }
+    } else {
+        // Reap restic when it exits. If the client disconnects, the body drops stdout and
+        // restic exits on the broken pipe.
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
     }
 
-    let status = child
-        .wait()
-        .await
-        .map_err(|e| AppError::Restic(format!("failed waiting on restic dump: {e}")))?;
-    if !status.success() {
-        let msg = String::from_utf8_lossy(&err_buf).trim().to_string();
-        return Err(AppError::Restic(if msg.is_empty() {
-            format!("restic dump failed with exit status {status}")
-        } else {
-            msg
-        }));
-    }
+    let body = Body::from_stream(ReaderStream::new(Cursor::new(first).chain(stdout)));
 
     let filename = file_path
         .rsplit('/')
@@ -567,7 +589,7 @@ pub async fn dump_snapshot_file(
         headers.insert(header::CONTENT_DISPOSITION, cd);
     }
 
-    Ok((StatusCode::OK, headers, Body::from(data)).into_response())
+    Ok((StatusCode::OK, headers, body).into_response())
 }
 
 #[derive(Deserialize)]

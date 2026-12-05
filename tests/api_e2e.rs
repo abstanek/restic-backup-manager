@@ -552,3 +552,103 @@ fn web_ui_has_no_inline_event_handlers() {
     }
     assert!(!include_str!("../web/index.html").contains("<script>"));
 }
+
+async fn passkey_login_start(app: &Router) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/passkey/login/start")
+                .header(header::ORIGIN, "https://evil.example")
+                .header("x-forwarded-host", "evil.example")
+                .header(header::HOST, "evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn passkey_relying_party_ignores_request_headers() {
+    let (app, _) = build_app(bare_config()).await;
+
+    let resp = passkey_login_start(&app).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = read_json(resp).await;
+    assert_eq!(body["publicKey"]["rpId"], "localhost");
+}
+
+#[tokio::test]
+async fn passkeys_are_disabled_without_relying_party_config() {
+    let config = AppConfig {
+        webauthn_rp_id: None,
+        webauthn_rp_origin: None,
+        ..bare_config()
+    };
+    let (app, initial_pw) = build_app(config).await;
+
+    let resp = passkey_login_start(&app).await;
+    assert_eq!(resp.status(), StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(read_json(resp).await["code"], "not_configured");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/login")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({ "username": "admin", "password": initial_pw }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let session_cookie = extract_cookie(&resp);
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/auth/passkey/register/start")
+                .header(header::COOKIE, &session_cookie)
+                .header(header::ORIGIN, "https://evil.example")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::NOT_IMPLEMENTED);
+}
+
+#[test]
+fn webauthn_config_requires_both_variables() {
+    let both = bare_config();
+    assert_eq!(
+        both.webauthn_rp().unwrap(),
+        Some(("localhost", "http://localhost:8080"))
+    );
+
+    let neither = AppConfig {
+        webauthn_rp_id: None,
+        webauthn_rp_origin: None,
+        ..bare_config()
+    };
+    assert_eq!(neither.webauthn_rp().unwrap(), None);
+
+    let id_only = AppConfig {
+        webauthn_rp_origin: None,
+        ..bare_config()
+    };
+    assert!(id_only.webauthn_rp().is_err());
+
+    let origin_only = AppConfig {
+        webauthn_rp_id: None,
+        ..bare_config()
+    };
+    assert!(origin_only.webauthn_rp().is_err());
+}

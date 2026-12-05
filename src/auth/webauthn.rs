@@ -52,7 +52,6 @@ pub struct FinishAuthenticationRequest {
 
 #[derive(Debug, sqlx::FromRow)]
 struct ChallengeStateRow {
-    id: String,
     kind: String,
     user_id: Option<String>,
     rp_id: String,
@@ -315,8 +314,10 @@ async fn consume_challenge_state(
     state_id: &str,
     allowed_kinds: &[&str],
 ) -> AppResult<ChallengeStateRow> {
+    // One statement reads and deletes the row, so two concurrent requests cannot both use
+    // the same challenge.
     let row: Option<ChallengeStateRow> =
-        sqlx::query_as("SELECT * FROM webauthn_challenges WHERE id = ?")
+        sqlx::query_as("DELETE FROM webauthn_challenges WHERE id = ? RETURNING *")
             .bind(state_id)
             .fetch_optional(pool)
             .await?;
@@ -326,12 +327,6 @@ async fn consume_challenge_state(
             "invalid or already used WebAuthn challenge".to_string(),
         ));
     };
-
-    // Single-use: always delete immediately
-    sqlx::query("DELETE FROM webauthn_challenges WHERE id = ?")
-        .bind(&row.id)
-        .execute(pool)
-        .await?;
 
     if !allowed_kinds.contains(&row.kind.as_str()) {
         return Err(AppError::BadRequest(

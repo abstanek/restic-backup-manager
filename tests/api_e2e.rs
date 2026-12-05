@@ -638,6 +638,7 @@ async fn passkeys_are_disabled_without_relying_party_config() {
                 .uri("/api/auth/passkey/register/start")
                 .header(header::COOKIE, &session_cookie)
                 .header(header::ORIGIN, "https://evil.example")
+                .header(header::HOST, "evil.example")
                 .body(Body::empty())
                 .unwrap(),
         )

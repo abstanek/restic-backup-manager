@@ -13,8 +13,9 @@ use crate::{
 };
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, FromRequestParts, Query, State},
-    http::{HeaderValue, StatusCode, Uri, header, request::Parts},
+    extract::{ConnectInfo, FromRequestParts, Query, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header, request::Parts},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -203,6 +204,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/runs/{id}", get(jobs::get_run))
         .route("/runs/{id}/cancel", post(jobs::cancel_run));
 
+    let api = api.layer(middleware::from_fn_with_state(
+        state.clone(),
+        reject_cross_origin_writes,
+    ));
+
     Router::new()
         .nest("/api", api)
         .fallback(serve_static)
@@ -212,6 +218,45 @@ pub fn build_router(state: AppState) -> Router {
         ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Rejects state-changing requests that a browser sends from another origin.
+///
+/// The session cookie is `SameSite=Lax`, and browsers still attach it to requests from other
+/// ports and sibling subdomains of the same site. Clients that are not browsers send neither
+/// `Sec-Fetch-Site` nor `Origin`, and their requests pass.
+async fn reject_cross_origin_writes(
+    State(state): State<AppState>,
+    req: Request,
+    next: Next,
+) -> Result<Response, AppError> {
+    let is_read = matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS);
+    if !is_read && !is_same_origin(req.headers(), &state.config) {
+        return Err(AppError::Forbidden(
+            "cross-origin request rejected".to_string(),
+        ));
+    }
+    Ok(next.run(req).await)
+}
+
+fn is_same_origin(headers: &HeaderMap, config: &AppConfig) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site") {
+        return matches!(site.as_bytes(), b"same-origin" | b"none");
+    }
+
+    // Browsers omit Sec-Fetch-Site on plain HTTP outside localhost, but still send Origin
+    // with every request that is not a GET or HEAD.
+    let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
+        return true;
+    };
+    let configured = config.webauthn_rp_origin.as_deref();
+    if configured.is_some_and(|o| o.trim_end_matches('/') == origin) {
+        return true;
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    origin
+        .split_once("://")
+        .is_some_and(|(_, authority)| Some(authority) == host)
 }
 
 async fn health() -> impl IntoResponse {

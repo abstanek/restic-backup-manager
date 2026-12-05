@@ -48,12 +48,7 @@ pub struct PasskeyRow {
     pub credential_id: Vec<u8>,
     pub name: String,
     #[serde(skip_serializing)]
-    pub public_key_cose: Vec<u8>,
-    pub cose_alg: i64,
-    pub sign_count: i64,
-    pub transports: String,
-    pub backup_eligible: bool,
-    pub backup_state: bool,
+    pub passkey_json: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
 }

@@ -189,20 +189,17 @@ async function handlePasskeyLogin() {
 
   const username = document.getElementById("login-username").value.trim();
   try {
-    const opts = await api("/auth/passkey/login/start", {
+    const startRes = await api("/auth/passkey/login/start", {
       method: "POST",
       body: username ? { username } : {},
     });
-
+    const pk = startRes.publicKey;
     const publicKey = {
-      challenge: b64urlToBytes(opts.challenge),
-      timeout: opts.timeout,
-      rpId: opts.rpId,
-      userVerification: opts.userVerification,
-      allowCredentials: (opts.allowCredentials || []).map((c) => ({
-        type: c.type,
+      ...pk,
+      challenge: b64urlToBytes(pk.challenge),
+      allowCredentials: (pk.allowCredentials || []).map((c) => ({
+        ...c,
         id: b64urlToBytes(c.id),
-        transports: c.transports,
       })),
     };
 
@@ -212,12 +209,18 @@ async function handlePasskeyLogin() {
     const res = await api("/auth/passkey/login/finish", {
       method: "POST",
       body: {
-        rawId: bytesToB64url(cred.rawId),
-        response: {
-          clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
-          authenticatorData: bytesToB64url(cred.response.authenticatorData),
-          signature: bytesToB64url(cred.response.signature),
-          userHandle: cred.response.userHandle ? bytesToB64url(cred.response.userHandle) : null,
+        stateId: startRes.stateId,
+        credential: {
+          id: cred.id,
+          rawId: bytesToB64url(cred.rawId),
+          type: cred.type,
+          response: {
+            clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+            authenticatorData: bytesToB64url(cred.response.authenticatorData),
+            signature: bytesToB64url(cred.response.signature),
+            userHandle: cred.response.userHandle ? bytesToB64url(cred.response.userHandle) : null,
+          },
+          extensions: typeof cred.getClientExtensionResults === "function" ? cred.getClientExtensionResults() : {},
         },
       },
     });
@@ -1574,14 +1577,12 @@ async function renderSettings(container) {
   if (state.user.is_admin) calls.push(api("/users"));
   const [passkeys, users] = await Promise.all(calls);
 
-  const algName = (alg) => (alg === -7 ? "ES256" : alg === -8 ? "EdDSA" : alg === -257 ? "RS256" : String(alg));
-
   const pkRows = passkeys
     .map(
       (pk) => `
       <tr>
-        <td><strong>${esc(pk.name)}</strong> ${pk.backup_state ? `<span class="badge badge-succeeded">Synced</span>` : ""}</td>
-        <td class="mono xs">${algName(pk.cose_alg)}</td>
+        <td><strong>${esc(pk.name)}</strong></td>
+        <td class="mono xs">${esc(pk.algorithm || "—")}</td>
         <td class="xs">${formatDate(pk.created_at)}</td>
         <td class="xs">${formatDate(pk.last_used_at)}</td>
         <td style="text-align:right">
@@ -1692,24 +1693,19 @@ async function registerPasskey() {
   }
   const name = document.getElementById("new-passkey-name").value.trim() || "Passkey";
   try {
-    const opts = await api("/auth/passkey/register/start", { method: "POST" });
+    const startRes = await api("/auth/passkey/register/start", { method: "POST" });
+    const pk = startRes.publicKey;
     const publicKey = {
-      challenge: b64urlToBytes(opts.challenge),
-      rp: opts.rp,
+      ...pk,
+      challenge: b64urlToBytes(pk.challenge),
       user: {
-        id: b64urlToBytes(opts.user.id),
-        name: opts.user.name,
-        displayName: opts.user.displayName,
+        ...pk.user,
+        id: b64urlToBytes(pk.user.id),
       },
-      pubKeyCredParams: opts.pubKeyCredParams,
-      timeout: opts.timeout,
-      attestation: opts.attestation,
-      excludeCredentials: (opts.excludeCredentials || []).map((c) => ({
-        type: c.type,
+      excludeCredentials: (pk.excludeCredentials || []).map((c) => ({
+        ...c,
         id: b64urlToBytes(c.id),
-        transports: c.transports,
       })),
-      authenticatorSelection: opts.authenticatorSelection,
     };
 
     const cred = await navigator.credentials.create({ publicKey });
@@ -1717,17 +1713,23 @@ async function registerPasskey() {
 
     const transports = typeof cred.response.getTransports === "function"
       ? cred.response.getTransports()
-      : [];
+      : undefined;
 
     await api("/auth/passkey/register/finish", {
       method: "POST",
       body: {
+        stateId: startRes.stateId,
         name,
-        rawId: bytesToB64url(cred.rawId),
-        response: {
-          clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
-          attestationObject: bytesToB64url(cred.response.attestationObject),
-          transports,
+        credential: {
+          id: cred.id,
+          rawId: bytesToB64url(cred.rawId),
+          type: cred.type,
+          response: {
+            clientDataJSON: bytesToB64url(cred.response.clientDataJSON),
+            attestationObject: bytesToB64url(cred.response.attestationObject),
+            ...(transports ? { transports } : {}),
+          },
+          extensions: typeof cred.getClientExtensionResults === "function" ? cred.getClientExtensionResults() : {},
         },
       },
     });

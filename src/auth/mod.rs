@@ -1,4 +1,3 @@
-pub mod cbor;
 pub mod webauthn;
 
 use crate::{config::AppConfig, db::UserRow, error::{AppError, AppResult}};

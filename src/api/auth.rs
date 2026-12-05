@@ -7,8 +7,8 @@ use crate::{
         SESSION_COOKIE_NAME, create_session, delete_session_by_token, delete_user_sessions,
         hash_password, verify_password,
         webauthn::{
-            self, AuthenticationOptions, LoginFinishRequest, RegisterFinishRequest,
-            RegistrationOptions,
+            self, FinishAuthenticationRequest, FinishRegistrationRequest,
+            StartAuthenticationResponse, StartRegistrationResponse,
         },
     },
     db::{PasskeyRow, UserRow},
@@ -131,26 +131,18 @@ pub async fn change_password(
 pub struct PasskeySummary {
     pub id: String,
     pub name: String,
-    pub cose_alg: i64,
-    pub sign_count: i64,
-    pub transports: Vec<String>,
-    pub backup_eligible: bool,
-    pub backup_state: bool,
+    pub algorithm: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
 }
 
 impl From<PasskeyRow> for PasskeySummary {
     fn from(row: PasskeyRow) -> Self {
-        let transports: Vec<String> = serde_json::from_str(&row.transports).unwrap_or_default();
+        let algorithm = webauthn::passkey_algorithm_name(&row);
         Self {
             id: row.id,
             name: row.name,
-            cose_alg: row.cose_alg,
-            sign_count: row.sign_count,
-            transports,
-            backup_eligible: row.backup_eligible,
-            backup_state: row.backup_state,
+            algorithm,
             created_at: row.created_at,
             last_used_at: row.last_used_at,
         }
@@ -189,9 +181,9 @@ pub async fn passkey_register_start(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> AppResult<Json<RegistrationOptions>> {
+) -> AppResult<Json<StartRegistrationResponse>> {
     let (rp_id, origin) = resolve_webauthn_rp_and_origin(&state.config, &headers)?;
-    let opts = webauthn::start_registration(
+    let resp = webauthn::start_registration(
         &state.pool,
         &user,
         &rp_id,
@@ -199,15 +191,21 @@ pub async fn passkey_register_start(
         &state.config.webauthn_rp_name,
     )
     .await?;
-    Ok(Json(opts))
+    Ok(Json(resp))
 }
 
 pub async fn passkey_register_finish(
     AuthUser(user): AuthUser,
     State(state): State<AppState>,
-    Json(req): Json<RegisterFinishRequest>,
+    Json(req): Json<FinishRegistrationRequest>,
 ) -> AppResult<Json<PasskeySummary>> {
-    let saved = webauthn::finish_registration(&state.pool, &user, req).await?;
+    let saved = webauthn::finish_registration(
+        &state.pool,
+        &user,
+        &state.config.webauthn_rp_name,
+        req,
+    )
+    .await?;
     Ok(Json(PasskeySummary::from(saved)))
 }
 
@@ -220,21 +218,28 @@ pub async fn passkey_login_start(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Option<Json<PasskeyLoginStartRequest>>,
-) -> AppResult<Json<AuthenticationOptions>> {
+) -> AppResult<Json<StartAuthenticationResponse>> {
     let (rp_id, origin) = resolve_webauthn_rp_and_origin(&state.config, &headers)?;
     let username = body.and_then(|Json(b)| b.username);
-    let opts =
-        webauthn::start_authentication(&state.pool, username.as_deref(), &rp_id, &origin).await?;
-    Ok(Json(opts))
+    let resp = webauthn::start_authentication(
+        &state.pool,
+        username.as_deref(),
+        &rp_id,
+        &origin,
+        &state.config.webauthn_rp_name,
+    )
+    .await?;
+    Ok(Json(resp))
 }
 
 pub async fn passkey_login_finish(
     State(state): State<AppState>,
     headers: HeaderMap,
     jar: CookieJar,
-    Json(req): Json<LoginFinishRequest>,
+    Json(req): Json<FinishAuthenticationRequest>,
 ) -> AppResult<(CookieJar, Json<AuthResponse>)> {
-    let user = webauthn::finish_authentication(&state.pool, req).await?;
+    let user =
+        webauthn::finish_authentication(&state.pool, &state.config.webauthn_rp_name, req).await?;
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());

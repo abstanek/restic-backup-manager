@@ -3,6 +3,11 @@
 FROM rust:1-bookworm AS builder
 WORKDIR /app
 
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        pkg-config \
+        libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
 # Cache dependency compilation
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src web && \
@@ -22,6 +27,7 @@ FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
         restic \
         ca-certificates \
+        libssl3 \
         openssh-client \
         rclone \
         tzdata \

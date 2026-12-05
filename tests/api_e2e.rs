@@ -2,28 +2,24 @@ use axum::{
     body::Body,
     http::{Method, Request, StatusCode, header},
 };
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD as B64URL};
 use http_body_util::BodyExt;
-use p256::ecdsa::{SigningKey, signature::Signer};
 use restic_backup_manager::{
     api::{AppState, build_router},
-    auth::{
-        cbor::{self, CborValue},
-        ensure_admin_user,
-    },
+    auth::ensure_admin_user,
     config::AppConfig,
     crypto::SecretCipher,
     db::init_pool,
     restic::ResticRunner,
     scheduler::Scheduler,
 };
-use sha2::{Digest, Sha256};
 use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
 };
 use tower::ServiceExt;
+use webauthn_authenticator_rs::{WebauthnAuthenticator, softpasskey::SoftPasskey};
+use webauthn_rs::prelude::{CreationChallengeResponse, RequestChallengeResponse, Url};
 
 fn create_fake_restic_script(dir: &Path) -> PathBuf {
     let script_path = dir.join("fake-restic");
@@ -199,7 +195,10 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
     let login_body = read_json(resp).await;
     assert_eq!(login_body["user"]["username"], "admin");
 
-    // 3. Full WebAuthn Passkey registration & passwordless login over HTTP
+    // 3. Full WebAuthn Passkey registration & login over HTTP using webauthn-rs + SoftPasskey
+    let mut authenticator = WebauthnAuthenticator::new(SoftPasskey::new(true));
+    let origin_url = Url::parse("http://localhost:8080").unwrap();
+
     let resp = app
         .clone()
         .oneshot(
@@ -213,39 +212,15 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let reg_opts = read_json(resp).await;
-    let reg_challenge = reg_opts["challenge"].as_str().unwrap().to_string();
-
-    let signing_key = SigningKey::random(&mut rand::rngs::OsRng);
-    let point = signing_key.verifying_key().to_encoded_point(false);
-    let cose_bytes = cbor::encode(&CborValue::Map(vec![
-        (CborValue::Unsigned(1), CborValue::Unsigned(2)),
-        (CborValue::Unsigned(3), CborValue::Negative(-7)),
-        (CborValue::Negative(-1), CborValue::Unsigned(1)),
-        (CborValue::Negative(-2), CborValue::Bytes(point.x().unwrap().to_vec())),
-        (CborValue::Negative(-3), CborValue::Bytes(point.y().unwrap().to_vec())),
-    ]));
-    let cred_id = b"e2e-passkey-cred-1".to_vec();
-    let rp_hash = Sha256::digest(b"localhost");
-    let mut auth_data = Vec::new();
-    auth_data.extend_from_slice(&rp_hash);
-    auth_data.push(0x41); // UP | AT
-    auth_data.extend_from_slice(&1u32.to_be_bytes());
-    auth_data.extend_from_slice(&[0u8; 16]);
-    auth_data.extend_from_slice(&(cred_id.len() as u16).to_be_bytes());
-    auth_data.extend_from_slice(&cred_id);
-    auth_data.extend_from_slice(&cose_bytes);
-    let att_obj = cbor::encode(&CborValue::Map(vec![
-        (CborValue::Text("fmt".into()), CborValue::Text("none".into())),
-        (CborValue::Text("attStmt".into()), CborValue::Map(vec![])),
-        (CborValue::Text("authData".into()), CborValue::Bytes(auth_data)),
-    ]));
-    let reg_client_data = serde_json::json!({
-        "type": "webauthn.create",
-        "challenge": reg_challenge,
-        "origin": "http://localhost:8080",
-    })
-    .to_string();
+    let reg_start = read_json(resp).await;
+    let reg_state_id = reg_start["stateId"].as_str().unwrap().to_string();
+    let ccr: CreationChallengeResponse = serde_json::from_value(
+        serde_json::json!({ "publicKey": reg_start["publicKey"] }),
+    )
+    .unwrap();
+    let reg_cred = authenticator
+        .do_registration(origin_url.clone(), ccr)
+        .unwrap();
 
     let resp = app
         .clone()
@@ -257,13 +232,9 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::json!({
+                        "stateId": reg_state_id,
                         "name": "Test Passkey",
-                        "rawId": B64URL.encode(&cred_id),
-                        "response": {
-                            "clientDataJSON": B64URL.encode(reg_client_data.as_bytes()),
-                            "attestationObject": B64URL.encode(&att_obj),
-                            "transports": ["internal"]
-                        }
+                        "credential": reg_cred,
                     })
                     .to_string(),
                 ))
@@ -273,7 +244,7 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
 
-    // Sign in with discoverable passkey (no session cookie, no username)
+    // Sign in with passkey (no session cookie)
     let resp = app
         .clone()
         .oneshot(
@@ -281,28 +252,21 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
                 .method(Method::POST)
                 .uri("/api/auth/passkey/login/start")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from("{}"))
+                .body(Body::from(serde_json::json!({ "username": "admin" }).to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
-    let auth_opts = read_json(resp).await;
-    let auth_challenge = auth_opts["challenge"].as_str().unwrap().to_string();
-
-    let login_cd = serde_json::json!({
-        "type": "webauthn.get",
-        "challenge": auth_challenge,
-        "origin": "http://localhost:8080",
-    })
-    .to_string();
-    let mut assertion_ad = Vec::new();
-    assertion_ad.extend_from_slice(&rp_hash);
-    assertion_ad.push(0x01); // UP
-    assertion_ad.extend_from_slice(&2u32.to_be_bytes());
-    let mut signed_payload = assertion_ad.clone();
-    signed_payload.extend_from_slice(&Sha256::digest(login_cd.as_bytes()));
-    let sig: p256::ecdsa::DerSignature = signing_key.sign(&signed_payload);
+    let auth_start = read_json(resp).await;
+    let auth_state_id = auth_start["stateId"].as_str().unwrap().to_string();
+    let rcr: RequestChallengeResponse = serde_json::from_value(
+        serde_json::json!({ "publicKey": auth_start["publicKey"] }),
+    )
+    .unwrap();
+    let auth_cred = authenticator
+        .do_authentication(origin_url, rcr)
+        .unwrap();
 
     let resp = app
         .clone()
@@ -313,12 +277,8 @@ async fn end_to_end_auth_passkey_jobs_and_snapshot_browser() {
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     serde_json::json!({
-                        "rawId": B64URL.encode(&cred_id),
-                        "response": {
-                            "clientDataJSON": B64URL.encode(login_cd.as_bytes()),
-                            "authenticatorData": B64URL.encode(&assertion_ad),
-                            "signature": B64URL.encode(sig.as_bytes()),
-                        }
+                        "stateId": auth_state_id,
+                        "credential": auth_cred,
                     })
                     .to_string(),
                 ))
